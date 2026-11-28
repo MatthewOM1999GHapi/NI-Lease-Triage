@@ -67,7 +67,7 @@ def _models():
     pref = os.environ.get("GEMINI_MODEL", "").strip()
     if pref:
         chain.append(pref)
-    chain += ["gemini-3.5-flash", "gemini-2.5-flash"]
+    chain += ["gemini-3.8-flash", "gemini-3.6-flash", "gemini-3.5-flash"]
     return list(dict.fromkeys(chain))
 
 
