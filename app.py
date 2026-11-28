@@ -712,6 +712,173 @@ def comp_markdown(ext: CompExtraction, rows, cls: str, engine: str) -> str:
 
 
 # =========================================================
+# STEP A — CATEGORY B PUBLIC MARKET COMP SCOUT
+# =========================================================
+SCOUT_CLASSES = ["Retail", "Office", "Industrial / Warehouse", "Residential / Land", "Specialist / Leisure"]
+DEAL_TYPES = ["To Let (Quoting Rents)", "Investment / For Sale"]
+SCOUT_TO_STEP_B = {
+    "Retail": "Retail", "Office": "Office", "Industrial / Warehouse": "Specialist & Industrial",
+    "Residential / Land": "Residential & Development Land", "Specialist / Leisure": "Specialist & Industrial",
+}
+SCOUT_BANNER = (
+    "**RICS governance:** public listings are **Category B (quoting / asking) evidence**. They are not achieved rents. "
+    "Verify against completed deals (Category A) and confidential incentives (rent-free, capital contributions, breaks) before relying on them."
+)
+SCOUT_SYSTEM = """
+You are a Northern Ireland commercial property market researcher supporting a RICS Registered Valuer.
+Use Google Search to find CURRENT public listings in Northern Ireland that match the request. Preferred sources include
+PropertyPal Commercial, LoopNet UK, McConnell, CBRE NI, Savills NI, Osborne King, Lisney and BRG Gibson Auctions.
+RULES:
+1. Return 3 to 5 comparables that you actually found. NEVER invent listings, figures or sources. Write n/a for any value the listing does not state.
+2. Output ONLY a Markdown table with exactly these 8 columns, in this order, then nothing else except up to two short lines starting with "Note:":
+| Property | Location | Floor area (sq ft) | Quoting rent pa (£) | Asking price (£) | £/sq ft | Spec notes | Source |
+3. Use plain numbers in the numeric columns (e.g. 49500, not "£49.5k"). If only £/sq ft is quoted, multiply by the area for rent pa when the area is stated.
+4. For investment / for-sale searches, put the asking price in 'Asking price' and any stated passing rent in 'Quoting rent pa'.
+5. Source = the agent or site name (e.g. "PropertyPal", "McConnell"). These are quoting / asking figures only; do not describe them as achieved rents.
+6. Use Northern Ireland terminology (LPS, NAV, Business Tenancies (NI) Order 1996) where relevant.
+"""
+
+# Synthetic, clearly-labelled offline sample comps: (property, location, sq ft, rent pa, price, spec)
+SCOUT_FALLBACK = {
+    "Retail": [
+        ("Ground floor retail unit", "Lisburn Road, Belfast BT9", 1650, 49500, 650000, "Prime frontage; A1/A3 consent; fitted"),
+        ("High street shop", "Bow Street, Lisburn BT28", 1800, 32400, 420000, "Secondary pitch; basement storage"),
+        ("Retail unit with first floor", "Church Street, Ballymena BT43", 2200, 28600, 360000, "Corner unit; part vacant first floor"),
+        ("Retail park unit", "Sprucefield, Lisburn BT27", 10000, 125000, 1650000, "Overall basis; service charge £2.10 psf; turnover rent flag"),
+    ],
+    "Office": [
+        ("Grade A open-plan suite", "Linen Quarter, Belfast BT1", 4200, 99750, 1350000, "EPC B; 2 car spaces; raised floors"),
+        ("Second floor office suite", "Great Victoria Street, Belfast BT2", 3000, 51000, 680000, "Grade B; EPC C; lift; no parking"),
+        ("Business park office", "Dundonald, Belfast BT16", 3800, 47500, 640000, "Suburban business park; EPC D; free parking 1:250 sq ft"),
+        ("Refurbished office floor", "Lisburn BT28", 2500, 35000, 470000, "EPC C; 10 car spaces; Cat A fit-out"),
+    ],
+    "Industrial / Warehouse": [
+        ("Detached warehouse", "Mallusk, Newtownabbey BT36", 22000, 143000, 2100000, "8 m eaves; 5 dock doors; secure yard"),
+        ("Distribution unit", "Newtownabbey BT36", 40000, 260000, 3900000, "9 m eaves; 10 dock doors; larger quantum"),
+        ("Industrial unit", "Duncrue, Belfast BT3", 15000, 108750, 1500000, "6 m eaves; tight yard; port-adjacent"),
+        ("Trade counter unit", "Boucher Road, Belfast BT12", 5000, 40000, 560000, "5.5 m eaves; showroom frontage"),
+    ],
+    "Residential / Land": [
+        ("Block of 6 apartments (investment)", "Malone Road, Belfast BT9", 5400, 72000, 1050000, "Fully let; gross yield c. 6.9%; service charge leakage to check"),
+        ("HMO investment", "Stranmillis, Belfast BT9", 3200, 48000, 690000, "Student let; 8 rooms; HMO licensing to confirm"),
+        ("Residential development site", "Lisburn BT27", 0, 0, 1800000, "2.1 acres; outline planning for 28 units; NI Water capacity to confirm"),
+        ("Edge-of-settlement land", "Newtownabbey BT36", 0, 0, 950000, "4 acres; zoned housing; abnormal ground costs likely"),
+    ],
+    "Specialist / Leisure": [
+        ("Gym / leisure unit", "Boucher Road, Belfast BT12", 12000, 96000, 1300000, "Former fitness operator; high ceiling; FMOP needed"),
+        ("Day nursery premises", "Lisburn BT28", 4500, 54000, 720000, "Purpose-built; registered childcare use; trading-based value"),
+        ("Hotel (30 bedrooms)", "Antrim BT41", 0, 0, 2400000, "Trading hotel; accounts needed; profits method"),
+        ("Car wash / forecourt site", "Newtownards BT23", 0, 0, 850000, "Trading site; FMOP; licence to confirm"),
+    ],
+}
+
+
+def scout_fallback(p: dict):
+    rows = []
+    for prop, loc, area, rent, price, spec in SCOUT_FALLBACK[p["cls"]]:
+        sale = p["deal"] == DEAL_TYPES[1]
+        rows.append(dict(property=prop, location=loc, area=float(area), rent=float(rent),
+                         price=float(price) if sale else 0.0, psf=(rent / area if area and rent else 0.0),
+                         spec=spec, source="Offline sample (synthetic)"))
+    return rows
+
+
+def extract_grounding_links(resp):
+    """Clickable source URLs from grounding metadata; safe if metadata is empty or missing."""
+    links = []
+    try:
+        gm = resp.candidates[0].grounding_metadata
+        for ch in (getattr(gm, "grounding_chunks", None) or []):
+            w = getattr(ch, "web", None)
+            uri = getattr(w, "uri", None) if w else None
+            if uri:
+                links.append((getattr(w, "title", None) or uri, uri))
+    except Exception:
+        pass
+    return list(dict.fromkeys(links))
+
+
+def scout_with_google_search(api_key: str, p: dict):
+    """Google Search grounding. NOTE: no response_mime_type / schema here (not supported together with search)."""
+    from google import genai
+    from google.genai import types
+
+    client = genai.Client(api_key=api_key)
+    prompt = (
+        f"Today's date: {datetime.now():%d %B %Y}\n"
+        f"Find current public Northern Ireland commercial property listings.\n"
+        f"Asset class: {p['cls']}\nLocation / postcode: {p['loc']}\nSize band: {p['size']}\nDeal type: {p['deal']}\n"
+        "Return the Markdown table as instructed."
+    )
+    last = None
+    for model in _models():
+        try:
+            r = client.models.generate_content(
+                model=model, contents=prompt,
+                config=types.GenerateContentConfig(
+                    system_instruction=SCOUT_SYSTEM,
+                    tools=[types.Tool(google_search=types.GoogleSearch())],
+                    temperature=0.2,
+                ),
+            )
+            text = (r.text or "").strip()
+            if not text:
+                raise ValueError("empty response")
+            return text, extract_grounding_links(r), model
+        except Exception as e:
+            last = e
+    raise last
+
+
+def parse_scout_table(text: str):
+    rows = []
+    for line in text.splitlines():
+        line = line.strip()
+        if not line.startswith("|"):
+            continue
+        cells = [c.strip() for c in line.strip("|").split("|")]
+        if len(cells) < 8 or cells[0].lower().startswith("property") or set(cells[0]) <= set("-: "):
+            continue
+        area, rent, price = _num(cells[2]), _num(cells[3]), _num(cells[4])
+        psf = _num(cells[5]) or (rent / area if area and rent else 0.0)
+        if not rent and psf and area:
+            rent = psf * area
+        rows.append(dict(property=cells[0], location=cells[1], area=area, rent=rent, price=price, psf=psf,
+                         spec=cells[6], source=cells[7]))
+    return rows
+
+
+def scout_to_step_b_text(rows, p: dict) -> str:
+    """Convert scouted comps into the pipe format the Step B analyser reads."""
+    clean = lambda x: re.sub(r"\s+", " ", str(x).replace("|", "/")).strip()
+    nums = [float(n.replace(",", "")) for n in re.findall(r"\d[\d,]*", p["size"])]
+    subj_area = sum(nums[:2]) / len(nums[:2]) if nums else 0
+    date = datetime.now().strftime("%b %Y")
+    lines = [
+        "# ROLE | Ref | Description | Sq ft | Headline rent pa | Term yrs | Rent-free months | Capital contribution | Basis | Similarity | Date | Zone A £psf | Notes",
+        f"SUBJECT | S1 | {clean(p['cls'])} subject, {clean(p['loc'])} | {subj_area:,.0f} | 0 | 0 | 0 | 0 | n/a | Direct | {date} | 0 | "
+        "Subject from Comp Scout inputs — edit size, spec and EPC/eaves details",
+    ]
+    for i, r in enumerate(rows, 1):
+        extra = [clean(r["spec"])]
+        if r["price"]:
+            extra.append(f"Asking price £{r['price']:,.0f}" + (f" (£{r['price'] / r['area']:,.0f}/sq ft)" if r["area"] else ""))
+        extra.append(f"Source: {clean(r['source'])}")
+        lines.append(
+            f"COMP | C{i} | {clean(r['property'])}, {clean(r['location'])} | {r['area']:,.0f} | {r['rent']:,.0f} | 0 | 0 | 0 | "
+            f"Asking / quoting | Direct | {date} | 0 | {' · '.join(extra)}")
+    return "\n".join(lines)
+
+
+def push_scout_to_step_b(rows, p: dict):
+    st.session_state["c_text"] = scout_to_step_b_text(rows, p)
+    st.session_state["c_class"] = SCOUT_TO_STEP_B[p["cls"]]
+    st.session_state["c_sample"] = list(SAMPLE_COMPS)[0]
+    for k in ("c_result", "c_sig"):
+        st.session_state.pop(k, None)
+
+
+# =========================================================
 # SESSION STATE + CALLBACKS
 # =========================================================
 def _env_key() -> str:
@@ -727,7 +894,8 @@ def _env_key() -> str:
 MODE_AI, MODE_OFF = "Gemini AI analysis", "Offline rule-based mode (no API key)"
 _k = _env_key()
 for key, val in {"sample_choice": PLACEHOLDER, "lease_text": "", "sector": SECTORS[0], "api_key_input": _k,
-                 "mode": MODE_AI if _k else MODE_OFF, "c_sample": list(SAMPLE_COMPS)[0], "c_text": "", "c_class": ASSET_CLASSES[0]}.items():
+                 "mode": MODE_AI if _k else MODE_OFF, "c_sample": list(SAMPLE_COMPS)[0], "c_text": "", "c_class": ASSET_CLASSES[0],
+                 "s_class": SCOUT_CLASSES[0], "s_loc": "Belfast BT1", "s_size": "1,500 - 3,000 sq ft", "s_deal": DEAL_TYPES[0]}.items():
     st.session_state.setdefault(key, val)
 
 
@@ -760,7 +928,7 @@ with st.sidebar:
     enable_redaction = st.toggle("Auto-redact client & property names", value=True,
                                  help="Masks company names, postcodes and street addresses locally before any text is sent to the AI model.")
     st.info("**Client-confidentiality design**\n- Stateless session (no database)\n- Local entity masking before any API call\n- Synthetic NI test cases only\n- Registered Valuer sign-off required")
-    st.button("🗑️ Purge session data", use_container_width=True, on_click=purge)
+    st.button("🗑️ Purge session data", width="stretch", on_click=purge)
     st.divider()
     st.header("⚙️ Analysis engine")
     st.radio("Mode", [MODE_AI, MODE_OFF], key="mode")
@@ -792,7 +960,7 @@ with tab1:
                 st.code(processed, language="text")
         else:
             processed = raw
-        run_lease = st.button("⚡ Run lease risk triage", type="primary", use_container_width=True)
+        run_lease = st.button("⚡ Run lease risk triage", type="primary", width="stretch")
     sig1 = hash((processed, sector))
 
     with c_out:
@@ -841,7 +1009,7 @@ with tab1:
                     f"**Generated:** {datetime.now():%d %B %Y, %H:%M}\n\n> Automated preliminary triage only.\n\n"
                     + lease_markdown(rep, src, st.session_state.get("last_sector", sector), st.session_state.get("last_engine", "n/a"))
                     + "\n\n---\n" + RICS_REMINDER)
-            st.download_button("📥 Download lease file note (.md)", note, "NI_Lease_Triage_Note.md", "text/markdown", use_container_width=True)
+            st.download_button("📥 Download lease file note (.md)", note, "NI_Lease_Triage_Note.md", "text/markdown", width="stretch")
         else:
             st.markdown("**Ready.** Pick a sample on the left (or paste your own lease text), then click **Run lease risk triage** to see WAULT to break vs expiry, "
                         "net effective rent, clause risk flags and a surveyor verification checklist.")
@@ -850,9 +1018,68 @@ with tab1:
 # TAB 2
 # =========================================================
 with tab2:
+    with st.expander("🔍 Step A: Category B Public Market Comp Scout (Live NI Search)", expanded=True):
+        st.caption("Search public NI listings for quoting-rent / asking-price evidence and send it straight into Step B below. "
+                   "Search terms only — don't type client names or confidential details here.")
+        sa, sb, sc_, sd = st.columns(4)
+        sa.selectbox("Asset class", SCOUT_CLASSES, key="s_class")
+        sb.text_input("NI location / postcode", key="s_loc", placeholder="e.g. Belfast BT1, Lisburn BT28, Mallusk / Newtownabbey")
+        sc_.text_input("Size band (sq ft)", key="s_size", placeholder="e.g. 1,500 - 3,000 sq ft")
+        sd.selectbox("Deal type", DEAL_TYPES, key="s_deal")
+        st.info(SCOUT_BANNER)
+        run_scout = st.button("🔍 Scout Public NI Comparables", type="primary", width="stretch")
+
+        if run_scout:
+            sp = dict(cls=st.session_state["s_class"], loc=st.session_state["s_loc"].strip() or "Belfast",
+                      size=st.session_state["s_size"].strip(), deal=st.session_state["s_deal"])
+            s_rows, s_raw, s_links, s_live, s_engine = [], "", [], False, ""
+            with st.spinner("Searching public Northern Ireland sources..."):
+                if use_ai:
+                    try:
+                        s_raw, s_links, s_model = scout_with_google_search(st.session_state["api_key_input"], sp)
+                        s_rows = parse_scout_table(s_raw)
+                        if s_rows:
+                            s_live, s_engine = True, f"Gemini + Google Search ({s_model})"
+                        else:
+                            st.warning("The search returned results in an unexpected format — loading offline sample comps instead.")
+                    except Exception as e:
+                        st.error(f"Live search failed ({e}). Loading offline sample comps instead.")
+                else:
+                    st.info("Offline mode or no API key — loading pre-built NI Category B sample comps.")
+                if not s_rows:
+                    s_rows, s_links = scout_fallback(sp), []
+                    s_engine = "Offline sample (synthetic, not live listings)"
+            st.session_state["scout"] = dict(rows=s_rows, raw=s_raw, links=s_links, live=s_live, engine=s_engine, params=sp)
+            push_scout_to_step_b(s_rows, sp)
+
+        scout = st.session_state.get("scout")
+        if scout:
+            P = scout["params"]
+            st.caption(f"Engine: {scout['engine']} · {P['cls']} · {P['loc']} · {P['size']} · {P['deal']}")
+            if not scout["live"]:
+                st.warning("Showing synthetic illustrative Category B comps — **not live listings**. Add a Gemini API key for live search.")
+            st.dataframe(
+                [{"Property": r["property"], "Location": r["location"],
+                  "Floor area (sq ft)": f"{r['area']:,.0f}" if r["area"] else "n/a",
+                  "Quoting rent pa": gbp(r["rent"]) if r["rent"] else "n/a",
+                  "Asking price": gbp(r["price"]) if r["price"] else "n/a",
+                  "£/sq ft": f"£{r['psf']:.2f}" if r["psf"] else "n/a",
+                  "Spec notes": r["spec"], "Source": r["source"]} for r in scout["rows"]],
+                hide_index=True, width="stretch")
+            if scout["links"]:
+                st.markdown("**Source links (from Google Search grounding):**")
+                for title, uri in scout["links"][:10]:
+                    st.markdown(f"- [{title}]({uri})")
+            elif scout["live"]:
+                st.caption("No grounding links were returned — verify each listing with the agent directly.")
+            st.success(f"✅ {len(scout['rows'])} comparable(s) loaded into **Step B** below. Edit them if needed, then click **Run Comparable & Appraisal Prep**.")
+            if scout["raw"] and scout["live"]:
+                with st.expander("Raw search output"):
+                    st.markdown(scout["raw"])
+
     d_in, d_out = st.columns([1, 1.6], gap="large")
     with d_in:
-        st.subheader("1. Subject & comparable evidence")
+        st.subheader("Step B: Comparable Evidence Input")
         st.selectbox("One-click NI sample comp pack:", list(SAMPLE_COMPS), key="c_sample", on_change=load_comp_sample)
         st.selectbox("Asset class:", ASSET_CLASSES, key="c_class")
         st.text_area("Paste subject + comparables (editable):", key="c_text", height=300,
@@ -866,11 +1093,11 @@ with tab2:
                 st.caption("Local masks applied before AI: " + ", ".join(clog))
         else:
             cproc = craw
-        run_comps = st.button("⚡ Analyse comparable evidence", type="primary", use_container_width=True)
+        run_comps = st.button("⚡ Run Comparable & Appraisal Prep", type="primary", width="stretch")
     csig = hash((cproc, cls))
 
     with d_out:
-        st.subheader("2. Evidence analysis & appraisal prep")
+        st.subheader("Step B: Evidence analysis & appraisal prep")
         if run_comps:
             if not cproc.strip():
                 st.warning("Load a sample comp pack or paste evidence on the left first.")
@@ -901,7 +1128,7 @@ with tab2:
         if res:
             ext, rows, rcls = res["ext"], analyse_comps(res["ext"], res["cls"]), res["cls"]
             if res["sig"] != csig:
-                st.info("The evidence or asset class has changed since this analysis — click **Analyse comparable evidence** to refresh.")
+                st.info("The evidence or asset class has changed since this analysis — click **Run Comparable & Appraisal Prep** to refresh.")
             st.caption(f"Engine: {res['engine']} • Asset class: {rcls}")
             cats = [r["cat"] for r in rows]
             rg = evidence_range(rows)
@@ -943,11 +1170,15 @@ with tab2:
                                          st.session_state.get("last_sector", ""), st.session_state.get("last_engine", "n/a")), ""]
             else:
                 parts += ["*(No lease triage run in this session — Part A omitted.)*", ""]
-            parts += [comp_markdown(ext, rows, rcls, res["engine"]), "", "---", RICS_REMINDER]
+            parts += [comp_markdown(ext, rows, rcls, res["engine"]), ""]
+            _sc = st.session_state.get("scout")
+            if _sc and _sc.get("live") and _sc.get("links"):
+                parts += ["### Public Listing Sources (Category B — quoting evidence)"] + [f"- [{t}]({u})" for t, u in _sc["links"][:10]] + [""]
+            parts += ["---", RICS_REMINDER]
             st.download_button("📥 Download combined valuation prep note (.md)", "\n".join(parts), "NI_Valuation_Prep_Note.md",
-                               "text/markdown", use_container_width=True)
+                               "text/markdown", width="stretch")
         else:
-            st.markdown("**Ready.** Choose a **sample comp pack** on the left (one click), then **Analyse comparable evidence**. You'll get RICS Category A/B/C tags, "
+            st.markdown("**Ready.** Choose a **sample comp pack** on the left (one click), then **Run Comparable & Appraisal Prep**. You'll get RICS Category A/B/C tags, "
                         "deterministic net effective rents, an adjustment matrix and a Registered Valuer checklist. Or paste your own evidence.")
 
     # ---- calculators ----------------------------------------------------------
