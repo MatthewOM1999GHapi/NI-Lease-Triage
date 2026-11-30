@@ -9,7 +9,7 @@ from typing import Literal
 import streamlit as st
 from pydantic import BaseModel, Field
 
-st.set_page_config(page_title="NI Valuation Prep Workspace", page_icon="🏢", layout="wide")
+st.set_page_config(page_title="Valuation Prep Workspace", page_icon="🏢", layout="wide")
 
 # =========================================================
 # DESIGN SYSTEM — every colour is a token on :root, so the brand palette
@@ -1222,7 +1222,7 @@ def purge():
 # SIDEBAR
 # =========================================================
 with st.sidebar:
-    html('<div class="sb-brand"><div class="sb-logo">🏢</div><div><div class="sb-name">NI Valuation Prep</div>'
+    html('<div class="sb-brand"><div class="sb-logo">🏢</div><div><div class="sb-name">Valuation Prep</div>'
          '<div class="sb-sub">Valuer &amp; appraisals workspace</div></div></div>')
     html('<div class="sb-h">Data governance</div>')
     enable_redaction = st.toggle("Auto-redact client & property names", value=True,
@@ -1244,7 +1244,7 @@ use_ai = st.session_state["mode"] == MODE_AI and bool(st.session_state["api_key_
 # HERO
 # =========================================================
 _eng = ("Gemini AI", P["low"]) if use_ai else ("Offline rules", P["med"])
-html(f'''<div class="hero"><h1>NI Valuation Prep Workspace</h1>
+html(f'''<div class="hero"><h1>Valuation Prep Workspace</h1>
 <p>Break lengthy leases down into strengths and graded risks, then gather Category B comparable evidence for the
 RICS Red Book — early-stage triage to support a Registered Valuer.</p>
 <div class="chips"><span class="glass"><span class="dot" style="background:{_eng[1]}"></span>Engine: {_eng[0]}</span>
@@ -1363,7 +1363,7 @@ with tab1:
                           f"**Generated:** {datetime.now():%d %B %Y, %H:%M}\n\n> Automated preliminary triage only.\n\n"
                           + lease_markdown(rep, src, st.session_state.get("last_sector", sector), st.session_state.get("last_engine", "n/a"))
                           + "\n\n---\n" + RICS_REMINDER)
-            st.download_button("📥 Download lease file note (.md)", lease_note, "NI_Lease_Triage_Note.md", "text/markdown", width="stretch")
+            st.download_button("📥 Download lease file note (.md)", lease_note, "Lease_Triage_Note.md", "text/markdown", width="stretch")
         else:
             html('<div class="empty"><div class="big">📄</div><b>Ready when you are.</b><br>Pick a sample on the left (or paste your own lease text), '
                  'then click <b>Analyse lease</b> to see strengths vs graded risks, WAULT to break vs expiry, net effective rent '
@@ -1572,7 +1572,7 @@ with tab2:
         if _sc and _sc.get("live") and _sc.get("links"):
             parts += ["### Public Listing Sources (Category B — quoting evidence)"] + [f"- [{t}]({u})" for t, u in _sc["links"][:10]] + [""]
         parts += ["---", RICS_REMINDER]
-        st.download_button("📥 Download combined valuation prep note (.md)", "\n".join(parts), "NI_Valuation_Prep_Note.md",
+        st.download_button("📥 Download combined valuation prep note (.md)", "\n".join(parts), "Valuation_Prep_Note.md",
                            "text/markdown", width="stretch")
 
     # ---- calculators ----------------------------------------------------------
