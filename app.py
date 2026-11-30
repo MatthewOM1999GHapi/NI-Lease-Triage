@@ -16,24 +16,25 @@ st.set_page_config(page_title="NI Valuation Prep Workspace", page_icon="🏢", l
 # (navy shell + one accent) can be swapped in one place.
 # =========================================================
 PALETTE = dict(
-    navy="#0E2240", navy2="#17335C", accent="#00A19A", accent2="#33C2BA",
-    bg="#F3F5F9", card="#FFFFFF", ink="#16233A", muted="#6A778B", line="#E4E8EF",
-    high="#E04F3A", med="#EE9B27", low="#22A06B", catc="#8A94A6", up="#2F6FDB", down="#8B5CF6",
+    navy="#181719", navy2="#2B2829", accent="#E2001A", accent2="#C72723",
+    bg="#FFFAFA", card="#FFFFFF", ink="#181719", muted="#6F6A6B", line="#EEE5E3",
+    high="#B42318", med="#EE9B27", low="#22A06B", catc="#8A94A6", up="#2F6FDB", down="#8B5CF6",
 )
 P = PALETTE
 
 CSS = """
 <style>
-@import url('https://fonts.googleapis.com/css2?family=Manrope:wght@400;500;600;700;800&display=swap');
+@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Montserrat:wght@600;700;800&display=swap');
 :root{
   --navy:%(navy)s; --navy2:%(navy2)s; --accent:%(accent)s; --accent2:%(accent2)s;
   --bg:%(bg)s; --card:%(card)s; --ink:%(ink)s; --muted:%(muted)s; --line:%(line)s;
   --high:%(high)s; --med:%(med)s; --low:%(low)s; --catc:%(catc)s; --up:%(up)s; --down:%(down)s;
   --radius:16px; --shadow:0 1px 2px rgba(16,34,64,.04),0 6px 24px rgba(16,34,64,.06);
 }
-html,body,[class*="css"],.stApp,.stMarkdown,button,input,textarea,select{font-family:'Manrope',system-ui,-apple-system,'Segoe UI',sans-serif}
+html,body,[class*="css"],.stApp,.stMarkdown,button,input,textarea,select{font-family:'Inter',system-ui,-apple-system,'Segoe UI',sans-serif}
 .stApp{background:var(--bg)}
 .block-container{padding-top:3.2rem;padding-bottom:3rem;max-width:1440px}
+h1,h2,h3,h4,h5,.hero h1,.sec .tt,.kpi .v,.sb-name,.colh{font-family:'Montserrat','Inter',sans-serif!important}
 h1,h2,h3,h4,h5{color:var(--ink);letter-spacing:-.01em}
 
 /* ---------- sidebar (navy shell) ---------- */
@@ -56,9 +57,9 @@ section[data-testid="stSidebar"] .stButton>button:hover{background:rgba(224,79,5
 
 /* ---------- hero ---------- */
 .hero{position:relative;overflow:hidden;border-radius:22px;padding:1.6rem 1.8rem;margin-bottom:1.1rem;color:#fff;
-  background:radial-gradient(120%% 140%% at 100%% 0%%,rgba(51,194,186,.55) 0%%,rgba(51,194,186,0) 55%%),linear-gradient(120deg,var(--navy) 0%%,var(--navy2) 60%%,#1E4A78 100%%)}
+  background:radial-gradient(90%% 130%% at 100%% 0%%,rgba(226,0,26,.38) 0%%,rgba(226,0,26,0) 55%%),linear-gradient(120deg,var(--navy) 0%%,var(--navy2) 100%%)}
 .hero:after{content:"";position:absolute;right:-60px;bottom:-80px;width:280px;height:280px;border-radius:50%%;border:40px solid rgba(255,255,255,.05)}
-.hero h1{color:#fff;font-size:1.75rem;font-weight:800;margin:0 0 .25rem;padding:0}
+.hero h1{color:#fff;font-size:1.75rem;font-weight:800;margin:0 0 .6rem;padding:0 0 .45rem;text-transform:uppercase;letter-spacing:.01em;border-bottom:2px solid var(--accent);display:inline-block}
 .hero p{margin:0;opacity:.78;font-size:.92rem;max-width:760px}
 .hero .chips{margin-top:1rem;display:flex;flex-wrap:wrap;gap:.45rem}
 .glass{background:rgba(255,255,255,.12);border:1px solid rgba(255,255,255,.22);backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px);
@@ -70,7 +71,7 @@ section[data-testid="stSidebar"] .stButton>button:hover{background:rgba(224,79,5
 .stTabs [data-testid="stTab"]{border-bottom:none!important;box-shadow:none!important}
 .stTabs [data-testid="stTab"],.stTabs [data-baseweb="tab"]{height:auto;padding:.55rem 1.15rem;border-radius:10px;font-weight:700;color:var(--muted);border:none!important;background:transparent}
 .stTabs [data-testid="stTab"] p{font-weight:700;font-size:.92rem}
-.stTabs [data-testid="stTab"][aria-selected="true"],.stTabs [aria-selected="true"]{background:var(--navy)!important;color:#fff!important}
+.stTabs [data-testid="stTab"][aria-selected="true"],.stTabs [aria-selected="true"]{background:var(--navy)!important;color:#fff!important;box-shadow:inset 0 -3px 0 var(--accent)!important}
 .stTabs [aria-selected="true"] p{color:#fff!important}
 .stTabs [role="tablist"]>*:not([data-testid="stTab"]):not([role="tab"]){display:none!important}
 .stTabs [data-baseweb="tab-highlight"],.stTabs [data-baseweb="tab-border"]{display:none}
@@ -83,22 +84,23 @@ header[data-testid="stHeader"]{background:transparent}
 [data-testid="stAppDeployButton"]{display:none}
 [data-testid="stExpander"] details{background:var(--card);border:1px solid var(--line)!important;border-radius:14px!important;box-shadow:var(--shadow)}
 [data-testid="stExpander"] summary{font-weight:700}
-.sec{display:flex;align-items:center;gap:.7rem;margin:.2rem 0 .8rem}
-.sec .n{width:30px;height:30px;border-radius:9px;background:rgba(0,161,154,.12);color:var(--accent);display:grid;place-items:center;font-weight:800;font-size:.85rem;flex:none}
-.sec .tt{font-weight:800;font-size:1.05rem;color:var(--ink);line-height:1.15}
+.sec{display:flex;align-items:center;gap:.7rem;margin:.2rem 0 .9rem;padding-bottom:.55rem;border-bottom:2px solid var(--accent2)}
+.sec .n{width:30px;height:30px;border-radius:9px;background:rgba(226,0,26,.08);color:var(--accent);display:grid;place-items:center;font-weight:800;font-size:.85rem;flex:none}
+.sec .tt{font-weight:800;font-size:1.02rem;color:var(--ink);line-height:1.15;text-transform:uppercase;letter-spacing:.02em}
 .sec .ss{font-size:.78rem;color:var(--muted)}
 .kpi{background:var(--card);border:1px solid var(--line);border-radius:var(--radius);padding:1rem 1.1rem;box-shadow:var(--shadow);height:100%%;margin-bottom:.6rem}
 .kpi .t{font-size:.7rem;text-transform:uppercase;letter-spacing:.08em;color:var(--muted);font-weight:700;display:flex;align-items:center;gap:.4rem}
 .kpi .v{font-size:1.5rem;font-weight:800;line-height:1.25;color:var(--ink);margin-top:.25rem}
 .kpi .s{font-size:.76rem;color:var(--muted);margin-top:.1rem}
 .kpi.accent{border-top:3px solid var(--accent)}
-.kpi .ic{width:26px;height:26px;border-radius:8px;display:grid;place-items:center;background:rgba(0,161,154,.12);font-size:.85rem}
+.ref.s{background:var(--accent)!important}
+.kpi .ic{width:26px;height:26px;border-radius:8px;display:grid;place-items:center;background:rgba(226,0,26,.07);font-size:.85rem}
 .panel{background:var(--card);border:1px solid var(--line);border-radius:var(--radius);padding:1rem 1.15rem;box-shadow:var(--shadow);margin-bottom:.8rem;color:var(--ink)}
 .panel .ph{margin:0 0 .45rem;font-weight:800;font-size:.78rem;text-transform:uppercase;letter-spacing:.08em;color:var(--muted)}
 .panel p{margin:0;font-size:.88rem;line-height:1.5}
 .note{border-radius:14px;padding:.8rem 1rem;font-size:.84rem;line-height:1.5;margin:.6rem 0;border:1px solid}
 .note.warn{background:#FFF7EA;border-color:#F6D7A4;color:#7A4B07}
-.note.info{background:#EEF8F7;border-color:#BDE5E2;color:#0D5551}
+.note.info{background:#F7F3F2;border-color:#E6DCD9;color:#3B3638}
 .note.danger{background:#FDEEEB;border-color:#F4C2B9;color:#8A2414}
 .empty{text-align:center;padding:2.6rem 1.4rem;border:2px dashed var(--line);border-radius:var(--radius);color:var(--muted);background:rgba(255,255,255,.55)}
 .empty .big{font-size:2rem}
@@ -114,7 +116,7 @@ header[data-testid="stHeader"]{background:transparent}
 .adj-down{background:rgba(139,92,246,.1);color:var(--down);border-color:rgba(139,92,246,.28)}
 .adj-eq{background:rgba(138,148,166,.12);color:#5B6578;border-color:rgba(138,148,166,.3)}
 .chip{display:inline-flex;align-items:center;gap:.35rem;background:var(--card);border:1px solid var(--line);border-radius:999px;padding:.22rem .7rem;font-size:.75rem;font-weight:600;color:var(--ink);margin:0 .3rem .35rem 0;text-decoration:none!important}
-.chip.solid{background:rgba(0,161,154,.1);border-color:rgba(0,161,154,.3);color:#00756F}
+.chip.solid{background:rgba(226,0,26,.06);border-color:rgba(226,0,26,.28);color:var(--accent2)}
 a.chip:hover{border-color:var(--accent);color:var(--accent)}
 
 /* ---------- strengths vs risks board ---------- */
@@ -151,7 +153,7 @@ table.mx{margin:0!important}
 table.mx td{border-bottom:1px solid var(--line);padding:.65rem .75rem;vertical-align:top}
 table.mx tr:last-child td{border-bottom:none}
 table.mx tbody tr:hover td{background:#F9FBFD}
-table.mx tr.subj td{background:rgba(0,161,154,.06);font-weight:600}
+table.mx tr.subj td{background:rgba(226,0,26,.04);font-weight:600}
 table.mx small{color:var(--muted)}
 .ref{display:inline-grid;place-items:center;min-width:32px;height:32px;padding:0 .35rem;border-radius:10px;background:var(--navy);color:#fff;font-weight:800;font-size:.75rem}
 .ref.s{background:var(--accent)}
@@ -164,8 +166,8 @@ table.mx small{color:var(--muted)}
 
 /* ---------- controls ---------- */
 .stButton>button,.stDownloadButton>button{border-radius:12px;font-weight:700;padding:.55rem 1rem}
-.stButton>button[kind="primary"]{background:linear-gradient(135deg,var(--accent),#00867F);border:none;box-shadow:0 6px 16px rgba(0,161,154,.28)}
-.stButton>button[kind="primary"]:hover{filter:brightness(1.06)}
+.stButton>button[kind="primary"],button[data-testid="stBaseButton-primary"]{background:var(--ink);color:#fff;border:none;box-shadow:0 6px 16px rgba(24,23,25,.18)}
+.stButton>button[kind="primary"]:hover,button[data-testid="stBaseButton-primary"]:hover{background:var(--accent);color:#fff}
 [data-baseweb="select"]>div,[data-baseweb="input"],.stTextArea textarea,.stNumberInput input{border-radius:10px!important}
 .stTextArea textarea{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:.8rem}
 @media (max-width:640px){.hero{padding:1.2rem}.hero h1{font-size:1.35rem}.kpi .v{font-size:1.25rem}}
@@ -222,7 +224,7 @@ def donut(values, labels, colors, centre, sub="Total", height=190):
                            hoverinfo="label+value" if sum(values) else "skip"))
     fig.update_layout(showlegend=False, margin=dict(l=0, r=0, t=0, b=0), height=height,
                       paper_bgcolor="rgba(0,0,0,0)", plot_bgcolor="rgba(0,0,0,0)",
-                      font=dict(family="Manrope, sans-serif", color=P["ink"]),
+                      font=dict(family="Inter, sans-serif", color=P["ink"]),
                       annotations=[dict(text=f"<b style='font-size:30px'>{centre}</b><br><span style='font-size:12px;color:{P['muted']}'>{sub}</span>",
                                         showarrow=False, x=.5, y=.5)])
     return fig
@@ -1241,7 +1243,7 @@ use_ai = st.session_state["mode"] == MODE_AI and bool(st.session_state["api_key_
 # =========================================================
 # HERO
 # =========================================================
-_eng = ("Gemini AI", P["accent2"]) if use_ai else ("Offline rules", P["med"])
+_eng = ("Gemini AI", P["low"]) if use_ai else ("Offline rules", P["med"])
 html(f'''<div class="hero"><h1>NI Valuation Prep Workspace</h1>
 <p>Break lengthy leases down into strengths and graded risks, then gather Category B comparable evidence for the
 RICS Red Book — early-stage triage to support a Registered Valuer.</p>
@@ -1518,7 +1520,7 @@ with tab2:
                                           annotation_font=dict(size=11, color=P["navy"]))
                         fig.update_layout(height=max(190, 36 * len(pr) + 60), margin=dict(l=0, r=40, t=24, b=0),
                                           paper_bgcolor="rgba(0,0,0,0)", plot_bgcolor="rgba(0,0,0,0)",
-                                          font=dict(family="Manrope, sans-serif", color=P["ink"], size=12),
+                                          font=dict(family="Inter, sans-serif", color=P["ink"], size=12),
                                           xaxis=dict(showgrid=True, gridcolor=P["line"], tickprefix="£", zeroline=False),
                                           yaxis=dict(showgrid=False), bargap=.35)
                         plot(fig)
