@@ -11,29 +11,168 @@ from pydantic import BaseModel, Field
 
 st.set_page_config(page_title="NI Valuation Prep Workspace", page_icon="🏢", layout="wide")
 
+# =========================================================
+# DESIGN SYSTEM — every colour is a token on :root, so the brand palette
+# (navy shell + one accent) can be swapped in one place.
+# =========================================================
+PALETTE = dict(
+    navy="#181719", navy2="#2B2829", accent="#E2001A", accent2="#C72723",
+    bg="#FFFAFA", card="#FFFFFF", ink="#181719", muted="#6F6A6B", line="#EEE5E3",
+    high="#B42318", med="#EE9B27", low="#22A06B", catc="#8A94A6", up="#2F6FDB", down="#8B5CF6",
+)
+P = PALETTE
+
 CSS = """
 <style>
-.block-container{padding-top:2rem;max-width:1400px}
-.card{border:1px solid rgba(128,128,128,.28);background:rgba(128,128,128,.07);border-radius:12px;padding:.8rem 1rem;margin-bottom:.5rem}
-.card .t{font-size:.72rem;text-transform:uppercase;letter-spacing:.05em;opacity:.7}
-.card .v{font-size:1.35rem;font-weight:700;line-height:1.3}
-.card .s{font-size:.78rem;opacity:.7}
-.pill{display:inline-block;padding:.1rem .55rem;border-radius:999px;font-size:.72rem;font-weight:700;border:1px solid transparent;white-space:nowrap}
-.risk-high,.cat-c{background:rgba(220,38,38,.14);color:#dc2626;border-color:rgba(220,38,38,.35)}
-.risk-medium,.cat-b{background:rgba(217,119,6,.14);color:#d97706;border-color:rgba(217,119,6,.35)}
-.risk-low,.cat-a{background:rgba(22,163,74,.14);color:#16a34a;border-color:rgba(22,163,74,.35)}
-.adj-up{background:rgba(37,99,235,.14);color:#2563eb;border-color:rgba(37,99,235,.35)}
-.adj-down{background:rgba(147,51,234,.14);color:#9333ea;border-color:rgba(147,51,234,.35)}
-.adj-eq{background:rgba(128,128,128,.14);border-color:rgba(128,128,128,.35)}
-.wrap{overflow-x:auto}
-table.mx{border-collapse:collapse;width:100%;font-size:.85rem}
-table.mx th{text-align:left;font-size:.72rem;text-transform:uppercase;letter-spacing:.04em;opacity:.7;border-bottom:2px solid rgba(128,128,128,.35);padding:.4rem .5rem}
-table.mx td{border-bottom:1px solid rgba(128,128,128,.2);padding:.45rem .5rem;vertical-align:top}
-table.mx tr.subj td{background:rgba(37,99,235,.07);font-weight:600}
-.stButton>button,.stDownloadButton>button{border-radius:10px}
-.stTabs [data-baseweb="tab"]{font-weight:600}
+@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Montserrat:wght@600;700;800&display=swap');
+:root{
+  --navy:%(navy)s; --navy2:%(navy2)s; --accent:%(accent)s; --accent2:%(accent2)s;
+  --bg:%(bg)s; --card:%(card)s; --ink:%(ink)s; --muted:%(muted)s; --line:%(line)s;
+  --high:%(high)s; --med:%(med)s; --low:%(low)s; --catc:%(catc)s; --up:%(up)s; --down:%(down)s;
+  --radius:16px; --shadow:0 1px 2px rgba(16,34,64,.04),0 6px 24px rgba(16,34,64,.06);
+}
+html,body,[class*="css"],.stApp,.stMarkdown,button,input,textarea,select{font-family:'Inter',system-ui,-apple-system,'Segoe UI',sans-serif}
+.stApp{background:var(--bg)}
+.block-container{padding-top:3.2rem;padding-bottom:3rem;max-width:1440px}
+h1,h2,h3,h4,h5,.hero h1,.sec .tt,.kpi .v,.sb-name,.colh{font-family:'Montserrat','Inter',sans-serif!important}
+h1,h2,h3,h4,h5{color:var(--ink);letter-spacing:-.01em}
+
+/* ---------- sidebar (navy shell) ---------- */
+section[data-testid="stSidebar"]{background:linear-gradient(180deg,var(--navy) 0%%,var(--navy2) 100%%)}
+section[data-testid="stSidebar"] *{color:#E8EEF7}
+section[data-testid="stSidebar"] [data-testid="stCaptionContainer"] *{color:rgba(232,238,247,.62)!important}
+section[data-testid="stSidebar"] input{background:rgba(255,255,255,.08)!important;color:#fff!important;border-radius:10px}
+section[data-testid="stSidebar"] [data-testid="stTextInputRootElement"],section[data-testid="stSidebar"] [data-baseweb="input"]{background:rgba(255,255,255,.08)!important;border:1px solid rgba(255,255,255,.14)!important;border-radius:10px}
+section[data-testid="stSidebar"] [data-testid="stAlert"]{background:rgba(255,255,255,.06)!important;border:1px solid rgba(255,255,255,.1);border-radius:12px}
+section[data-testid="stSidebar"] .stButton>button{background:rgba(255,255,255,.08);border:1px solid rgba(255,255,255,.18)}
+section[data-testid="stSidebar"] .stButton>button:hover{background:rgba(224,79,58,.25);border-color:var(--high)}
+.sb-brand{display:flex;align-items:center;gap:.65rem;padding:.2rem 0 1rem;border-bottom:1px solid rgba(255,255,255,.1);margin-bottom:1rem}
+.sb-logo{width:38px;height:38px;border-radius:11px;background:linear-gradient(135deg,var(--accent),var(--accent2));display:grid;place-items:center;font-size:1.15rem}
+.sb-name{font-weight:800;font-size:1.02rem;line-height:1.1}
+.sb-sub{font-size:.72rem;opacity:.6}
+.sb-h{font-size:.68rem;text-transform:uppercase;letter-spacing:.12em;opacity:.55;font-weight:700;margin:.9rem 0 .4rem}
+.sb-list{list-style:none;padding:0;margin:0}
+.sb-list li{font-size:.8rem;padding:.32rem 0;display:flex;gap:.5rem;opacity:.88}
+.sb-list li:before{content:"";width:6px;height:6px;border-radius:50%%;background:var(--accent2);margin-top:.45rem;flex:none}
+
+/* ---------- hero ---------- */
+.hero{position:relative;overflow:hidden;border-radius:22px;padding:1.6rem 1.8rem;margin-bottom:1.1rem;color:#fff;
+  background:radial-gradient(90%% 130%% at 100%% 0%%,rgba(226,0,26,.38) 0%%,rgba(226,0,26,0) 55%%),linear-gradient(120deg,var(--navy) 0%%,var(--navy2) 100%%)}
+.hero:after{content:"";position:absolute;right:-60px;bottom:-80px;width:280px;height:280px;border-radius:50%%;border:40px solid rgba(255,255,255,.05)}
+.hero h1{color:#fff;font-size:1.75rem;font-weight:800;margin:0 0 .6rem;padding:0 0 .45rem;text-transform:uppercase;letter-spacing:.01em;border-bottom:2px solid var(--accent);display:inline-block}
+.hero p{margin:0;opacity:.78;font-size:.92rem;max-width:760px}
+.hero .chips{margin-top:1rem;display:flex;flex-wrap:wrap;gap:.45rem}
+.glass{background:rgba(255,255,255,.12);border:1px solid rgba(255,255,255,.22);backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px);
+  border-radius:999px;padding:.3rem .8rem;font-size:.75rem;font-weight:600;color:#fff;display:inline-flex;align-items:center;gap:.4rem}
+.dot{width:7px;height:7px;border-radius:50%%;display:inline-block}
+
+/* ---------- tabs as segmented pills ---------- */
+.stTabs [role="tablist"]{gap:.35rem;background:var(--card);padding:.35rem;border-radius:14px;box-shadow:var(--shadow);width:fit-content;max-width:100%%;border:none!important}
+.stTabs [data-testid="stTab"]{border-bottom:none!important;box-shadow:none!important}
+.stTabs [data-testid="stTab"],.stTabs [data-baseweb="tab"]{height:auto;padding:.55rem 1.15rem;border-radius:10px;font-weight:700;color:var(--muted);border:none!important;background:transparent}
+.stTabs [data-testid="stTab"] p{font-weight:700;font-size:.92rem}
+.stTabs [data-testid="stTab"][aria-selected="true"],.stTabs [aria-selected="true"]{background:var(--navy)!important;color:#fff!important;box-shadow:inset 0 -3px 0 var(--accent)!important}
+.stTabs [aria-selected="true"] p{color:#fff!important}
+.stTabs [role="tablist"]>*:not([data-testid="stTab"]):not([role="tab"]){display:none!important}
+.stTabs [data-baseweb="tab-highlight"],.stTabs [data-baseweb="tab-border"]{display:none}
+.stTabs [role="tabpanel"]{padding-top:1.1rem}
+
+/* ---------- cards / containers ---------- */
+[data-testid="stLayoutWrapper"]>[data-testid="stVerticalBlock"],div[data-testid="stVerticalBlockBorderWrapper"]{
+  background:var(--card);border-radius:var(--radius)!important;border-color:var(--line)!important;box-shadow:var(--shadow)}
+header[data-testid="stHeader"]{background:transparent}
+[data-testid="stAppDeployButton"]{display:none}
+[data-testid="stExpander"] details{background:var(--card);border:1px solid var(--line)!important;border-radius:14px!important;box-shadow:var(--shadow)}
+[data-testid="stExpander"] summary{font-weight:700}
+.sec{display:flex;align-items:center;gap:.7rem;margin:.2rem 0 .9rem;padding-bottom:.55rem;border-bottom:2px solid var(--accent2)}
+.sec .n{width:30px;height:30px;border-radius:9px;background:rgba(226,0,26,.08);color:var(--accent);display:grid;place-items:center;font-weight:800;font-size:.85rem;flex:none}
+.sec .tt{font-weight:800;font-size:1.02rem;color:var(--ink);line-height:1.15;text-transform:uppercase;letter-spacing:.02em}
+.sec .ss{font-size:.78rem;color:var(--muted)}
+.kpi{background:var(--card);border:1px solid var(--line);border-radius:var(--radius);padding:1rem 1.1rem;box-shadow:var(--shadow);height:100%%;margin-bottom:.6rem}
+.kpi .t{font-size:.7rem;text-transform:uppercase;letter-spacing:.08em;color:var(--muted);font-weight:700;display:flex;align-items:center;gap:.4rem}
+.kpi .v{font-size:1.5rem;font-weight:800;line-height:1.25;color:var(--ink);margin-top:.25rem}
+.kpi .s{font-size:.76rem;color:var(--muted);margin-top:.1rem}
+.kpi.accent{border-top:3px solid var(--accent)}
+.ref.s{background:var(--accent)!important}
+.kpi .ic{width:26px;height:26px;border-radius:8px;display:grid;place-items:center;background:rgba(226,0,26,.07);font-size:.85rem}
+.panel{background:var(--card);border:1px solid var(--line);border-radius:var(--radius);padding:1rem 1.15rem;box-shadow:var(--shadow);margin-bottom:.8rem;color:var(--ink)}
+.panel .ph{margin:0 0 .45rem;font-weight:800;font-size:.78rem;text-transform:uppercase;letter-spacing:.08em;color:var(--muted)}
+.panel p{margin:0;font-size:.88rem;line-height:1.5}
+.note{border-radius:14px;padding:.8rem 1rem;font-size:.84rem;line-height:1.5;margin:.6rem 0;border:1px solid}
+.note.warn{background:#FFF7EA;border-color:#F6D7A4;color:#7A4B07}
+.note.info{background:#F7F3F2;border-color:#E6DCD9;color:#3B3638}
+.note.danger{background:#FDEEEB;border-color:#F4C2B9;color:#8A2414}
+.empty{text-align:center;padding:2.6rem 1.4rem;border:2px dashed var(--line);border-radius:var(--radius);color:var(--muted);background:rgba(255,255,255,.55)}
+.empty .big{font-size:2rem}
+.empty b{color:var(--ink)}
+
+/* ---------- pills ---------- */
+.pill{display:inline-flex;align-items:center;gap:.3rem;padding:.16rem .6rem;border-radius:999px;font-size:.7rem;font-weight:700;border:1px solid transparent;white-space:nowrap}
+.risk-high,.cat-c{background:rgba(224,79,58,.1);color:var(--high);border-color:rgba(224,79,58,.28)}
+.risk-medium,.cat-b{background:rgba(238,155,39,.12);color:#C2770C;border-color:rgba(238,155,39,.32)}
+.risk-low,.cat-a,.good{background:rgba(34,160,107,.1);color:var(--low);border-color:rgba(34,160,107,.28)}
+.cat-c{background:rgba(138,148,166,.14);color:#5B6578;border-color:rgba(138,148,166,.35)}
+.adj-up{background:rgba(47,111,219,.1);color:var(--up);border-color:rgba(47,111,219,.28)}
+.adj-down{background:rgba(139,92,246,.1);color:var(--down);border-color:rgba(139,92,246,.28)}
+.adj-eq{background:rgba(138,148,166,.12);color:#5B6578;border-color:rgba(138,148,166,.3)}
+.chip{display:inline-flex;align-items:center;gap:.35rem;background:var(--card);border:1px solid var(--line);border-radius:999px;padding:.22rem .7rem;font-size:.75rem;font-weight:600;color:var(--ink);margin:0 .3rem .35rem 0;text-decoration:none!important}
+.chip.solid{background:rgba(226,0,26,.06);border-color:rgba(226,0,26,.28);color:var(--accent2)}
+a.chip:hover{border-color:var(--accent);color:var(--accent)}
+
+/* ---------- strengths vs risks board ---------- */
+.colh{display:flex;align-items:center;justify-content:space-between;padding:.6rem .85rem;border-radius:12px;margin-bottom:.6rem;font-weight:800;font-size:.88rem}
+.colh.good{background:rgba(34,160,107,.1);color:var(--low)}
+.colh.bad{background:rgba(224,79,58,.09);color:var(--high)}
+.colh .ct{background:#fff;border-radius:999px;padding:.05rem .55rem;font-size:.75rem}
+.clause{background:var(--card);border:1px solid var(--line);border-left:4px solid var(--line);border-radius:14px;padding:.85rem .95rem;margin-bottom:.65rem;box-shadow:var(--shadow);color:var(--ink)}
+.clause.high{border-left-color:var(--high)} .clause.medium{border-left-color:var(--med)} .clause.low,.clause.strength{border-left-color:var(--low)}
+.clause .hd{display:flex;align-items:center;justify-content:space-between;gap:.5rem;margin-bottom:.45rem;flex-wrap:wrap}
+.clause .cat{font-weight:800;font-size:.86rem}
+.clause blockquote{margin:.25rem 0 .45rem;padding:.45rem .7rem;border-left:3px solid var(--line);background:#F7F9FC;border-radius:0 8px 8px 0;font-size:.8rem;font-style:italic;color:#3A475C}
+.clause .vb{font-size:.7rem;font-weight:700}
+.clause .vb.ok{color:var(--low)} .clause .vb.no{color:#C2770C}
+.clause .lbl{font-size:.66rem;text-transform:uppercase;letter-spacing:.08em;color:var(--muted);font-weight:800;margin-top:.4rem}
+.clause p{margin:.1rem 0 0;font-size:.83rem;line-height:1.45}
+.clause details{margin-top:.45rem;font-size:.82rem}
+.clause ul.why{margin:.1rem 0 0;padding-left:1.1rem;font-size:.84rem;line-height:1.45}
+.clause ul.why li{margin:.15rem 0}
+.clause ul.why li::marker{color:var(--low)}
+.clause summary{cursor:pointer;font-weight:700;color:var(--accent);font-size:.78rem}
+.legend{display:flex;flex-direction:column;gap:.35rem;font-size:.82rem;color:var(--ink);margin-top:.4rem}
+.mini{font-weight:800;font-size:.7rem;letter-spacing:.08em;text-transform:uppercase;color:var(--muted)}
+.legend div{display:flex;align-items:center;gap:.5rem}
+.legend b{margin-left:auto}
+
+/* ---------- tables ---------- */
+.wrap{overflow-x:auto;background:var(--card);border:1px solid var(--line);border-radius:var(--radius);box-shadow:var(--shadow)}
+table.mx{border-collapse:separate;border-spacing:0;width:100%%;font-size:.83rem;color:var(--ink)}
+table.mx th{text-align:left;font-size:.68rem;text-transform:uppercase;letter-spacing:.07em;color:var(--muted);font-weight:800;background:#F7F9FC;border-bottom:1px solid var(--line);padding:.7rem .75rem;white-space:nowrap}
+table.mx th,table.mx td{border-left:none!important;border-right:none!important;border-top:none!important}
+table.mx{margin:0!important}
+.pc{display:flex;align-items:flex-start;gap:.55rem}.pc b{padding-top:.4rem}
+table.mx td{border-bottom:1px solid var(--line);padding:.65rem .75rem;vertical-align:top}
+table.mx tr:last-child td{border-bottom:none}
+table.mx tbody tr:hover td{background:#F9FBFD}
+table.mx tr.subj td{background:rgba(226,0,26,.04);font-weight:600}
+table.mx small{color:var(--muted)}
+.ref{display:inline-grid;place-items:center;min-width:32px;height:32px;padding:0 .35rem;border-radius:10px;background:var(--navy);color:#fff;font-weight:800;font-size:.75rem}
+.ref.s{background:var(--accent)}
+.num{font-variant-numeric:tabular-nums;white-space:nowrap}
+.checks{list-style:none;padding:0;margin:0}
+.checks li{display:flex;gap:.6rem;padding:.55rem 0;border-bottom:1px solid var(--line);font-size:.85rem;line-height:1.45;color:var(--ink)}
+.checks li:last-child{border-bottom:none}
+.checks li:before{content:"✓";flex:none;width:20px;height:20px;border-radius:6px;border:1.5px solid var(--accent);color:var(--accent);font-size:.7rem;font-weight:800;display:grid;place-items:center;margin-top:.1rem}
+.checks.flags li:before{content:"!";border-color:var(--med);color:var(--med)}
+
+/* ---------- controls ---------- */
+.stButton>button,.stDownloadButton>button{border-radius:12px;font-weight:700;padding:.55rem 1rem}
+.stButton>button[kind="primary"],button[data-testid="stBaseButton-primary"]{background:var(--ink);color:#fff;border:none;box-shadow:0 6px 16px rgba(24,23,25,.18)}
+.stButton>button[kind="primary"]:hover,button[data-testid="stBaseButton-primary"]:hover{background:var(--accent);color:#fff}
+[data-baseweb="select"]>div,[data-baseweb="input"],.stTextArea textarea,.stNumberInput input{border-radius:10px!important}
+.stTextArea textarea{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:.8rem}
+@media (max-width:640px){.hero{padding:1.2rem}.hero h1{font-size:1.35rem}.kpi .v{font-size:1.25rem}}
 </style>
-"""
+""" % PALETTE
 st.markdown(CSS, unsafe_allow_html=True)
 
 RICS_REMINDER = (
@@ -51,8 +190,53 @@ def esc(x) -> str:
     return _html.escape(str(x))
 
 
-def card(title, value, sub=""):
-    return f'<div class="card"><div class="t">{esc(title)}</div><div class="v">{esc(value)}</div><div class="s">{esc(sub)}</div></div>'
+def md_bold(s: str) -> str:
+    """Escape text, then render **bold** markdown as <b>."""
+    return re.sub(r"\*\*(.+?)\*\*", r"<b>\1</b>", esc(s))
+
+
+def card(title, value, sub="", icon="", accent=False):
+    ic = f'<span class="ic">{icon}</span>' if icon else ""
+    return (f'<div class="kpi{" accent" if accent else ""}"><div class="t">{ic}{esc(title)}</div>'
+            f'<div class="v">{esc(value)}</div><div class="s">{esc(sub)}</div></div>')
+
+
+def section(title, sub="", n=""):
+    badge = f'<div class="n">{esc(n)}</div>' if n else ""
+    st.markdown(f'<div class="sec">{badge}<div><div class="tt">{esc(title)}</div><div class="ss">{esc(sub)}</div></div></div>',
+                unsafe_allow_html=True)
+
+
+def note(text, kind="info"):
+    st.markdown(f'<div class="note {kind}">{md_bold(text)}</div>', unsafe_allow_html=True)
+
+
+def html(s):
+    st.markdown(s, unsafe_allow_html=True)
+
+
+def donut(values, labels, colors, centre, sub="Total", height=190):
+    import plotly.graph_objects as go
+    vals = values if sum(values) else [1]
+    cols = colors if sum(values) else [P["line"]]
+    fig = go.Figure(go.Pie(values=vals, labels=labels if sum(values) else [""], hole=.74, sort=False, direction="clockwise",
+                           marker=dict(colors=cols, line=dict(color="#fff", width=3)), textinfo="none",
+                           hoverinfo="label+value" if sum(values) else "skip"))
+    fig.update_layout(showlegend=False, margin=dict(l=0, r=0, t=0, b=0), height=height,
+                      paper_bgcolor="rgba(0,0,0,0)", plot_bgcolor="rgba(0,0,0,0)",
+                      font=dict(family="Inter, sans-serif", color=P["ink"]),
+                      annotations=[dict(text=f"<b style='font-size:30px'>{centre}</b><br><span style='font-size:12px;color:{P['muted']}'>{sub}</span>",
+                                        showarrow=False, x=.5, y=.5)])
+    return fig
+
+
+def legend(items):
+    return '<div class="legend">' + "".join(
+        f'<div><span class="dot" style="background:{c}"></span>{esc(l)}<b>{v}</b></div>' for l, v, c in items) + "</div>"
+
+
+def plot(fig):
+    st.plotly_chart(fig, config={"displayModeBar": False}, width="stretch")
 
 
 def gbp(x, dp=0):
@@ -132,15 +316,24 @@ def redact_sensitive_entities(text: str):
 # =========================================================
 # TAB 1 — LEASE RISK TRIAGE
 # =========================================================
+Category = Literal[
+    "Term & Break Options", "Rent Review Mechanism", "Repairing Obligations",
+    "Service Charge & Caps", "Alienation & User Clause", "Incentives & Side Letters",
+]
+
+
 class ClauseRisk(BaseModel):
-    category: Literal[
-        "Term & Break Options", "Rent Review Mechanism", "Repairing Obligations",
-        "Service Charge & Caps", "Alienation & User Clause", "Incentives & Side Letters",
-    ]
+    category: Category
     risk_level: Literal["High", "Medium", "Low"]
     source_quote: str = Field(description="Exact verbatim snippet from the input text, or 'Not stated in extract'")
     valuation_impact: str = Field(description="How this affects ERV, net operating income, WAULT, capex deductions, or yield")
     surveyor_verification_question: str = Field(description="Specific due-diligence question a chartered surveyor must verify")
+
+
+class LeaseStrength(BaseModel):
+    category: Category
+    source_quote: str = Field(description="Exact verbatim snippet from the input text that evidences the favourable term")
+    why_favourable: str = Field(description="Why this term supports income security, value or liquidity for an investor/landlord")
 
 
 class LeaseTriageReport(BaseModel):
@@ -148,6 +341,7 @@ class LeaseTriageReport(BaseModel):
     headline_summary: str
     wault_and_income_note: str
     net_effective_rent_note: str
+    strengths: list[LeaseStrength] = Field(description="Favourable / investor-positive lease terms evidenced in the text")
     risk_items: list[ClauseRisk]
     overall_valuation_caution: str
 
@@ -209,37 +403,60 @@ def _money(s: str) -> float:
     return float(s.replace(",", ""))
 
 
-def _wault_note(text: str) -> str:
+def wault_figures(text: str):
+    """Numeric term data shared by the WAULT note and the KPI cards. None if the term can't be read."""
     m = re.search(r"Term:\s*(\d+)\s*years?\s*from\s*(\d{1,2}\s+[A-Za-z]+\s+\d{4})", text, re.I)
     if not m:
-        return "Could not extract the term from this text. Confirm commencement, expiry and any breaks before relying on a WAULT figure."
+        return None
     years, start = int(m.group(1)), _parse_date(m.group(2))
     if not start:
-        return f"Term of {years} years identified but the start date could not be read — verify manually."
+        return dict(years=years, start=None)
     expiry, now = start.replace(year=start.year + years), datetime.now()
-    note = f"Term of {years} years from {start:%d %B %Y} expires {expiry:%d %B %Y} (c. {max((expiry - now).days / 365.25, 0):.1f} years unexpired from today)."
     b = re.search(r"(?:break|determine)[^\n]*?\bon\s+(\d{1,2}\s+[A-Za-z]+\s+\d{4})", text, re.I)
     brk = _parse_date(b.group(1)) if b else None
+    return dict(years=years, start=start, expiry=expiry, unexpired=max((expiry - now).days / 365.25, 0),
+                brk=brk, to_break=(brk - now).days / 365.25 if brk else None)
+
+
+def _wault_note(text: str) -> str:
+    w = wault_figures(text)
+    if w is None:
+        return "Could not extract the term from this text. Confirm commencement, expiry and any breaks before relying on a WAULT figure."
+    years, start = w["years"], w["start"]
+    if not start:
+        return f"Term of {years} years identified but the start date could not be read — verify manually."
+    note = f"Term of {years} years from {start:%d %B %Y} expires {w['expiry']:%d %B %Y} (c. {w['unexpired']:.1f} years unexpired from today)."
+    brk, tb = w["brk"], w["to_break"]
     if brk:
-        tb = (brk - now).days / 365.25
         note += (f" A break on {brk:%d %B %Y} cuts the income-secure period to c. {tb:.1f} years: WAULT to break, not expiry, is the prudent basis."
                  if tb > 0 else f" A break date of {brk:%d %B %Y} appears to have passed — confirm whether it was exercised or lapsed.")
     return note
 
 
-def _ner_note(text: str) -> str:
+def ner_figures(text: str):
+    """Headline vs net effective rent from the lease text. None if no incentives or figures can't be read."""
     rent = re.search(r"(?:Passing Rent|Headline rent|Rent)[^£\n]*£\s*([\d,]+)", text, re.I)
     term = re.search(r"Term:\s*(\d+)\s*years?", text, re.I)
     free = re.search(r"(\d+)[- ]month rent[- ]free", text, re.I)
     cap = re.search(r"£\s*([\d,]+)\s*capital contribution", text, re.I)
     if not (free or cap):
-        return "No rent-free period or capital contribution identified in the extract. Confirm there is no separate side letter or agreement for lease."
+        return dict(status="none")
     if not (rent and term):
-        return "Incentives identified but headline rent or term could not be extracted — calculate net effective rent manually."
+        return dict(status="unreadable")
     r, n = _money(rent.group(1)), int(term.group(1))
     f = int(free.group(1)) if free else 0
     c = _money(cap.group(1)) if cap else 0
     ner = (r * (n - f / 12) - c) / n
+    return dict(status="ok", rent=r, term=n, free=f, cap=c, ner=ner, pct=(1 - ner / r) * 100)
+
+
+def _ner_note(text: str) -> str:
+    d = ner_figures(text)
+    if d["status"] == "none":
+        return "No rent-free period or capital contribution identified in the extract. Confirm there is no separate side letter or agreement for lease."
+    if d["status"] == "unreadable":
+        return "Incentives identified but headline rent or term could not be extracted — calculate net effective rent manually."
+    r, n, f, c, ner = d["rent"], d["term"], d["free"], d["cap"], d["ner"]
     return (f"Headline rent £{r:,.0f} pa. After a {f}-month rent-free and £{c:,.0f} capital contribution spread over {n} years, "
             f"net effective rent is c. £{ner:,.0f} pa ({(1 - ner / r) * 100:.0f}% below headline). Valuing at headline without adjustment would overstate value.")
 
@@ -294,6 +511,45 @@ def _lease_rules(text: str):
     ]
 
 
+# Favourable (investor-positive) terms: (category, pattern, why it helps, optional exclusion pattern on the same line)
+STRENGTH_RULES = [
+    ("Repairing Obligations", r"full repairing|\bFRI\b",
+     "Full repairing & insuring basis: repair and insurance costs pass to the tenant, supporting a clean net income (check any Schedule of Condition carve-outs).", None),
+    ("Rent Review Mechanism", r"upward[- ]only",
+     "Upward-only review protects passing rent: income cannot fall at review.", None),
+    ("Rent Review Mechanism", r"disregard",
+     "Standard disregards (e.g. tenant's improvements) keep the review hypothesis market-facing and defensible.", None),
+    ("Alienation & User Clause", r"authorised guarantee agreement|\bAGA\b",
+     "AGA on assignment keeps the outgoing tenant liable, preserving covenant strength.", None),
+    ("Alienation & User Clause", r"subletting of part prohibited|no subletting",
+     "Prohibition on subletting part avoids fragmented occupation and multi-let management.", None),
+    ("Service Charge & Caps", r"fair proportion",
+     "Service charge recoverable from the tenant on a fair-proportion basis.", None),
+    ("Term & Break Options", r"Term:\s*(1[0-9]|[2-9]\d)\s*years",
+     "Long term certain (10+ years) supports WAULT and investment liquidity, subject to any break.", None),
+    ("Incentives & Side Letters", r"personal side letter|\bpersonal\b",
+     "Concession is personal to the original tenant, so it should fall away on assignment (confirm wording).", None),
+    ("Term & Break Options", r"payment of principal rent|vacant possession",
+     "Break is conditional (rent paid up / vacant possession), which gives the landlord some protection.", None),
+]
+
+
+def lease_strengths_offline(text: str):
+    lines = [l.strip() for l in text.splitlines() if l.strip()]
+    out, seen = [], set()
+    has_break = re.search(r"break option|option to determine", text, re.I)
+    for cat, pat, why, excl in STRENGTH_RULES:
+        if has_break and why.startswith("Long term certain"):
+            continue  # a break undermines term certainty; flagged as a risk instead
+        for line in lines:
+            if re.search(pat, line, re.I) and not (excl and re.search(excl, line, re.I)):
+                if why not in seen:
+                    out.append(LeaseStrength(category=cat, source_quote=line[:300], why_favourable=why))
+                    seen.add(why)
+                break
+    return out
+
+
 def analyze_lease_offline(text: str, sector: str) -> LeaseTriageReport:
     lines = [l.strip() for l in text.splitlines() if l.strip()]
     items = []
@@ -314,7 +570,7 @@ def analyze_lease_offline(text: str, sector: str) -> LeaseTriageReport:
                ) if items else "No recognisable lease clauses were detected. Check the pasted text includes clause wording."
     return LeaseTriageReport(sector_detected=f"{sector} (Northern Ireland)", headline_summary=summary,
                              wault_and_income_note=_wault_note(text), net_effective_rent_note=_ner_note(text),
-                             risk_items=items, overall_valuation_caution=CAUTION)
+                             strengths=lease_strengths_offline(text), risk_items=items, overall_valuation_caution=CAUTION)
 
 
 LEASE_SYSTEM = """
@@ -329,6 +585,9 @@ RULES:
 6. Redacted placeholders such as [ENTITY_1] are intentional; do not comment on them.
 7. Use today's date (provided) to compute unexpired term.
 8. overall_valuation_caution must say this is draft triage requiring RICS Registered Valuer sign-off.
+9. strengths: list the investor-favourable terms actually evidenced in the text (e.g. FRI repairing basis, upward-only
+   review, AGA on assignment, long unexpired term, recoverable service charge, personal concessions), each with an exact
+   verbatim source_quote and a one-sentence why_favourable. Never invent strengths; return an empty list if none.
 """
 
 
@@ -350,8 +609,13 @@ def lease_markdown(report: LeaseTriageReport, source_text: str, sector: str, eng
         "## Part A — Lease & Rent-Review Risk Triage", f"**Sector:** {sector} | **Engine:** {engine}", "",
         "### Executive Summary", report.headline_summary, "",
         f"- **WAULT & Term Security:** {report.wault_and_income_note}",
-        f"- **Net Effective Rent & Incentives:** {report.net_effective_rent_note}", "", "### Clause-by-Clause Risk Log",
+        f"- **Net Effective Rent & Incentives:** {report.net_effective_rent_note}", "", "### Strengths (favourable terms)",
     ]
+    for s in report.strengths:
+        lines.append(f"- **{s.category}:** {s.why_favourable} — *\"{s.source_quote}\"*")
+    if not report.strengths:
+        lines.append("- None identified in the extract.")
+    lines += ["", "### Clause-by-Clause Risk Log"]
     for it in report.risk_items:
         v = quote_verified(it.source_quote, source_text)
         tag = "" if v is None else (" ✅ verified in text" if v else " ⚠️ not found verbatim — check")
@@ -660,22 +924,59 @@ RULES:
 
 
 # ---- rendering helpers ----------------------------------------------------------
+ADJ_PILL = {"+": ("adj-up", "▲ Adjust up"), "-": ("adj-down", "▼ Adjust down"), "=": ("adj-eq", "= Neutral")}
+
+
 def matrix_html(subject: Comp, rows) -> str:
-    adj_pill = {"+": ('adj-up', "+ Adjust up"), "-": ('adj-down', "− Adjust down"), "=": ('adj-eq', "= Neutral")}
     head = ["Ref", "Location / type", "Size (sq ft)", "Headline £/sq ft", "Net eff. £/sq ft", "RICS cat.", "Adj.", "Reasoning"]
-    h = '<div class="wrap"><table class="mx"><tr>' + "".join(f"<th>{x}</th>" for x in head) + "</tr>"
-    h += (f'<tr class="subj"><td>{esc(subject.ref)}</td><td>{esc(subject.description)} <i>(subject)</i></td>'
-          f'<td>{subject.area_sqft:,.0f}</td><td>—</td><td>—</td><td>—</td><td>—</td><td>Subject asset</td></tr>')
+    h = '<div class="wrap"><table class="mx"><thead><tr>' + "".join(f"<th>{x}</th>" for x in head) + "</tr></thead><tbody>"
+    h += (f'<tr class="subj"><td><span class="ref s">{esc(subject.ref)}</span></td><td>{esc(subject.description)}<br><small>Subject asset</small></td>'
+          f'<td class="num">{subject.area_sqft:,.0f}</td><td>—</td><td>—</td><td>—</td><td>—</td><td><small>Benchmark for adjustments</small></td></tr>')
     for r in rows:
         c = r["comp"]
-        cls, label = adj_pill[r["adj"]]
+        cls, label = ADJ_PILL[r["adj"]]
         hp = gbp(r["headline_psf"], 2) if r["headline_psf"] else "n/a"
         np_ = gbp(r["ner_psf"], 2) if r["ner_psf"] else "n/a"
-        h += (f'<tr><td>{esc(c.ref)}</td><td>{esc(c.description)}<br><small>{esc(c.date)} · {esc(c.basis)}</small></td>'
-              f'<td>{c.area_sqft:,.0f}</td><td>{hp}</td><td><b>{np_}</b></td>'
+        h += (f'<tr><td><span class="ref">{esc(c.ref)}</span></td><td>{esc(c.description)}<br><small>{esc(c.date)} · {esc(c.basis)}</small></td>'
+              f'<td class="num">{c.area_sqft:,.0f}</td><td class="num">{hp}</td><td class="num"><b>{np_}</b></td>'
               f'<td><span class="pill cat-{r["cat"].lower()}">Cat {r["cat"]}</span></td>'
-              f'<td><span class="pill {cls}">{label}</span></td><td>{esc(r["adj_why"])}</td></tr>')
-    return h + "</table></div>"
+              f'<td><span class="pill {cls}">{label}</span></td><td><small>{esc(r["adj_why"])}</small></td></tr>')
+    return h + "</tbody></table></div>"
+
+
+def scout_table_html(rows) -> str:
+    head = ["Property", "Location", "Area (sq ft)", "Quoting rent pa", "Asking price", "£/sq ft", "Spec notes", "Evidence", "Source"]
+    h = '<div class="wrap"><table class="mx"><thead><tr>' + "".join(f"<th>{x}</th>" for x in head) + "</tr></thead><tbody>"
+    for i, r in enumerate(rows, 1):
+        area = f"{r['area']:,.0f}" if r["area"] else "n/a"
+        h += (f'<tr><td><div class="pc"><span class="ref">C{i}</span><b>{esc(r["property"])}</b></div></td><td>{esc(r["location"])}</td>'
+              f'<td class="num">{area}</td>'
+              f'<td class="num">{gbp(r["rent"]) if r["rent"] else "n/a"}</td><td class="num">{gbp(r["price"]) if r["price"] else "n/a"}</td>'
+              f'<td class="num"><b>{"£%.2f" % r["psf"] if r["psf"] else "n/a"}</b></td><td><small>{esc(r["spec"])}</small></td>'
+              f'<td><span class="pill cat-b">Cat B</span></td><td><small>{esc(r["source"])}</small></td></tr>')
+    return h + "</tbody></table></div>"
+
+
+def strength_html(category, quote, source, reasons):
+    """One card per lease clause, listing every favourable point it evidences."""
+    v = quote_verified(quote, source)
+    vb = "" if v is None else ('<span class="vb ok">✓ Verified in text</span>' if v else '<span class="vb no">⚠ Not found verbatim — check</span>')
+    pts = "".join(f"<li>{esc(r)}</li>" for r in reasons)
+    return (f'<div class="clause strength"><div class="hd"><span class="cat">{esc(category)}</span><span class="pill good">✓ Strength</span></div>'
+            f'<ul class="why">{pts}</ul><details><summary>Lease wording</summary><blockquote>“{esc(quote)}”</blockquote>{vb}</details></div>')
+
+
+def clause_html(kind, category, quote, source, body_label, body, check=None):
+    """kind: high / medium / low / strength."""
+    pill = {"high": ("risk-high", "High risk"), "medium": ("risk-medium", "Medium risk"),
+            "low": ("risk-low", "Low risk"), "strength": ("good", "✓ Strength")}[kind]
+    v = quote_verified(quote, source)
+    vb = "" if v is None else ('<span class="vb ok">✓ Verified in text</span>' if v else '<span class="vb no">⚠ Not found verbatim — check</span>')
+    h = (f'<div class="clause {kind}"><div class="hd"><span class="cat">{esc(category)}</span><span class="pill {pill[0]}">{pill[1]}</span></div>'
+         f'<blockquote>“{esc(quote)}”</blockquote>{vb}<div class="lbl">{esc(body_label)}</div><p>{esc(body)}</p>')
+    if check:
+        h += f'<details><summary>Surveyor verification check</summary><p>{esc(check)}</p></details>'
+    return h + "</div>"
 
 
 def evidence_range(rows):
@@ -920,18 +1221,17 @@ def purge():
 # =========================================================
 # SIDEBAR
 # =========================================================
-st.title("🏢 NI Valuation Prep Workspace")
-st.caption("Prototype for Valuer / Appraisals • Northern Ireland context • Early-stage triage to support a RICS Registered Valuer")
-
 with st.sidebar:
-    st.header("🛡️ Data Governance & Privacy")
+    html('<div class="sb-brand"><div class="sb-logo">🏢</div><div><div class="sb-name">NI Valuation Prep</div>'
+         '<div class="sb-sub">Valuer &amp; appraisals workspace</div></div></div>')
+    html('<div class="sb-h">Data governance</div>')
     enable_redaction = st.toggle("Auto-redact client & property names", value=True,
                                  help="Masks company names, postcodes and street addresses locally before any text is sent to the AI model.")
-    st.info("**Client-confidentiality design**\n- Stateless session (no database)\n- Local entity masking before any API call\n- Synthetic NI test cases only\n- Registered Valuer sign-off required")
+    html('<ul class="sb-list"><li>Stateless session (no database)</li><li>Local entity masking before any API call</li>'
+         '<li>Synthetic NI test cases only</li><li>Registered Valuer sign-off required</li></ul>')
     st.button("🗑️ Purge session data", width="stretch", on_click=purge)
-    st.divider()
-    st.header("⚙️ Analysis engine")
-    st.radio("Mode", [MODE_AI, MODE_OFF], key="mode")
+    html('<div class="sb-h">Analysis engine</div>')
+    st.radio("Mode", [MODE_AI, MODE_OFF], key="mode", label_visibility="collapsed")
     st.text_input("Gemini API key", type="password", key="api_key_input",
                   help="Or set GEMINI_API_KEY as an environment variable. Held for this session only.")
     if st.session_state["mode"] == MODE_AI and not st.session_state["api_key_input"]:
@@ -939,32 +1239,45 @@ with st.sidebar:
     st.caption("Model order: " + " → ".join(_models()))
 
 use_ai = st.session_state["mode"] == MODE_AI and bool(st.session_state["api_key_input"])
-tab1, tab2 = st.tabs(["📄 Lease & Rent-Review Risk Triage", "📊 Comparable Evidence & Appraisal Prep"])
 
 # =========================================================
-# TAB 1
+# HERO
+# =========================================================
+_eng = ("Gemini AI", P["low"]) if use_ai else ("Offline rules", P["med"])
+html(f'''<div class="hero"><h1>NI Valuation Prep Workspace</h1>
+<p>Break lengthy leases down into strengths and graded risks, then gather Category B comparable evidence for the
+RICS Red Book — early-stage triage to support a Registered Valuer.</p>
+<div class="chips"><span class="glass"><span class="dot" style="background:{_eng[1]}"></span>Engine: {_eng[0]}</span>
+<span class="glass"><span class="dot" style="background:{P['low'] if enable_redaction else P['high']}"></span>Redaction {"on" if enable_redaction else "off"}</span>
+<span class="glass">📍 Northern Ireland context</span><span class="glass">📘 RICS Red Book aligned</span></div></div>''')
+
+tab1, tab2 = st.tabs(["📄  Lease Analysis", "📊  Comparables · Category B"])
+
+# =========================================================
+# TAB 1 — LEASE ANALYSIS
 # =========================================================
 with tab1:
-    c_in, c_out = st.columns([1, 1.25], gap="large")
+    c_in, c_out = st.columns([1, 1.55], gap="large")
     with c_in:
-        st.subheader("1. Lease / Heads of Terms")
-        st.selectbox("Load a pre-built Northern Ireland test case:", list(SAMPLE_LEASES), key="sample_choice", on_change=load_lease_sample)
-        st.selectbox("Property sector:", SECTORS, key="sector")
-        st.text_area("Paste anonymised lease clauses or Heads of Terms (editable):", key="lease_text", height=300,
-                     placeholder="Paste a commercial lease extract, rent review clause, break option or Heads of Terms here...")
-        raw, sector = st.session_state["lease_text"], st.session_state["sector"]
-        if enable_redaction and raw.strip():
-            processed, rlog = redact_sensitive_entities(raw)
-            with st.expander("🔍 Preview redacted text sent to AI"):
-                st.success("Applied local masks: " + ", ".join(rlog)) if rlog else st.write("No sensitive entities detected.")
-                st.code(processed, language="text")
-        else:
-            processed = raw
-        run_lease = st.button("⚡ Run lease risk triage", type="primary", width="stretch")
+        with st.container(border=True):
+            section("Lease / Heads of Terms", "Load a Northern Ireland test case or paste your own clauses", "1")
+            st.selectbox("Load a pre-built Northern Ireland test case:", list(SAMPLE_LEASES), key="sample_choice", on_change=load_lease_sample)
+            st.selectbox("Property sector:", SECTORS, key="sector")
+            st.text_area("Paste anonymised lease clauses or Heads of Terms (editable):", key="lease_text", height=320,
+                         placeholder="Paste a commercial lease extract, rent review clause, break option or Heads of Terms here...")
+            raw, sector = st.session_state["lease_text"], st.session_state["sector"]
+            if enable_redaction and raw.strip():
+                processed, rlog = redact_sensitive_entities(raw)
+                with st.expander("🔍 Preview redacted text sent to AI"):
+                    st.success("Applied local masks: " + ", ".join(rlog)) if rlog else st.write("No sensitive entities detected.")
+                    st.code(processed, language="text")
+            else:
+                processed = raw
+            run_lease = st.button("⚡ Analyse lease", type="primary", width="stretch")
     sig1 = hash((processed, sector))
 
     with c_out:
-        st.subheader("2. Valuation & Lease Advisory Triage")
+        section("Strengths & risk breakdown", "What works in the investor's favour, and what needs pricing or verifying", "2")
         if run_lease:
             if not processed.strip():
                 st.warning("Select a sample lease or paste lease text first.")
@@ -987,47 +1300,89 @@ with tab1:
             rep = st.session_state["last_report"]
             src = st.session_state.get("last_source", processed)
             if st.session_state.get("last_sig") != sig1:
-                st.info("The input has changed since this report was generated — click **Run lease risk triage** to refresh.")
-            st.caption(f"Engine: {st.session_state.get('last_engine')} • Sector: {rep.sector_detected}")
-            st.markdown(f"**Executive summary:** {rep.headline_summary}")
-            m1, m2 = st.columns(2)
-            m1.info(f"**WAULT & income security**\n\n{rep.wault_and_income_note}")
-            m2.info(f"**Net effective rent & incentives**\n\n{rep.net_effective_rent_note}")
-            st.markdown("##### Clause risk matrix & verification checklist")
-            for it in rep.risk_items:
-                icon = {"High": "🔴 HIGH", "Medium": "🟠 MEDIUM", "Low": "🟢 LOW"}[it.risk_level]
-                with st.expander(f"{icon} — {it.category}", expanded=(it.risk_level == "High")):
-                    st.markdown(f'<span class="pill risk-{it.risk_level.lower()}">{it.risk_level} risk</span>', unsafe_allow_html=True)
-                    st.markdown(f"**Extracted clause:** *\"{it.source_quote}\"*")
-                    v = quote_verified(it.source_quote, src)
-                    if v is True: st.caption("✅ Quote verified verbatim in the analysed text")
-                    elif v is False: st.caption("⚠️ Quote not found verbatim — check before relying on it")
-                    st.markdown(f"**Valuation impact:** {it.valuation_impact}")
-                    st.markdown(f"**Surveyor verification check:** {it.surveyor_verification_question}")
-            st.warning(rep.overall_valuation_caution)
-            note = ("# VALUATION & LEASE ADVISORY — PRELIMINARY RISK TRIAGE NOTE\n"
-                    f"**Generated:** {datetime.now():%d %B %Y, %H:%M}\n\n> Automated preliminary triage only.\n\n"
-                    + lease_markdown(rep, src, st.session_state.get("last_sector", sector), st.session_state.get("last_engine", "n/a"))
-                    + "\n\n---\n" + RICS_REMINDER)
-            st.download_button("📥 Download lease file note (.md)", note, "NI_Lease_Triage_Note.md", "text/markdown", width="stretch")
+                note("The input has changed since this report was generated — click **Analyse lease** to refresh.", "info")
+            html(f'<span class="chip solid">⚙️ {esc(st.session_state.get("last_engine"))}</span><span class="chip">🏷️ {esc(rep.sector_detected)}</span>')
+
+            highs = [i for i in rep.risk_items if i.risk_level == "High"]
+            meds = [i for i in rep.risk_items if i.risk_level == "Medium"]
+            lows = [i for i in rep.risk_items if i.risk_level == "Low"]
+            groups = {}  # strengths grouped by the lease clause that evidences them
+            for s in rep.strengths:
+                groups.setdefault(s.source_quote, (s.category, []))[1].append(s.why_favourable)
+            n_good = len(groups) + len(lows)
+
+            # ---- KPI row: balance donut + term + incentives
+            k_d, k_ab = st.columns([1, 1.25])
+            k_a, k_b = k_ab, k_ab
+            with k_d:
+                with st.container(border=True):
+                    html('<div class="mini">Clause balance</div>')
+                    plot(donut([n_good, len(meds), len(highs)], ["Strengths", "Medium risk", "High risk"],
+                               [P["low"], P["med"], P["high"]], n_good + len(meds) + len(highs), "Clauses", height=150))
+                    html(legend([("Strengths", n_good, P["low"]), ("Medium risk", len(meds), P["med"]), ("High risk", len(highs), P["high"])]))
+            w = wault_figures(src)
+            if w and w.get("start"):
+                if w["to_break"] is not None and w["to_break"] > 0:
+                    k_a.markdown(card("Income secure", f"{w['to_break']:.1f} yrs", f"to break · {w['unexpired']:.1f} yrs to expiry", "⏳", True), unsafe_allow_html=True)
+                else:
+                    k_a.markdown(card("Unexpired term", f"{w['unexpired']:.1f} yrs", f"to expiry {w['expiry']:%b %Y}", "⏳", True), unsafe_allow_html=True)
+            else:
+                k_a.markdown(card("Unexpired term", "n/a", "Term not readable — verify", "⏳", True), unsafe_allow_html=True)
+            nf = ner_figures(src)
+            if nf["status"] == "ok":
+                k_b.markdown(card("Incentive leakage", f"−{nf['pct']:.0f}%", f"NER {gbp(nf['ner'])} vs {gbp(nf['rent'])} pa", "💷", True), unsafe_allow_html=True)
+            else:
+                k_b.markdown(card("Incentive leakage", "Nil" if nf["status"] == "none" else "Check",
+                                  "No rent-free / contribution found" if nf["status"] == "none" else "Calculate manually", "💷", True), unsafe_allow_html=True)
+
+            html(f'<div class="panel"><div class="ph">Executive summary</div><p>{esc(rep.headline_summary)}</p></div>')
+            p1, p2 = st.columns(2)
+            p1.markdown(f'<div class="panel"><div class="ph">⏳ WAULT & income security</div><p>{esc(rep.wault_and_income_note)}</p></div>', unsafe_allow_html=True)
+            p2.markdown(f'<div class="panel"><div class="ph">💷 Net effective rent & incentives</div><p>{esc(rep.net_effective_rent_note)}</p></div>', unsafe_allow_html=True)
+
+            # ---- strengths vs risks board
+            b_good, b_bad = st.columns(2, gap="medium")
+            with b_good:
+                html(f'<div class="colh good"><span>✓ Strengths</span><span class="ct">{n_good}</span></div>')
+                for q, (cat_, reasons) in groups.items():
+                    html(strength_html(cat_, q, src, reasons))
+                for it in lows:
+                    html(clause_html("low", it.category, it.source_quote, src, "Valuation impact", it.valuation_impact, it.surveyor_verification_question))
+                if not n_good:
+                    html('<div class="empty" style="padding:1.2rem">No favourable terms evidenced in the extract.</div>')
+            with b_bad:
+                html(f'<div class="colh bad"><span>⚠ Risks to price or verify</span><span class="ct">{len(highs) + len(meds)}</span></div>')
+                for it in highs + meds:
+                    html(clause_html(it.risk_level.lower(), it.category, it.source_quote, src, "Valuation impact",
+                                     it.valuation_impact, it.surveyor_verification_question))
+                if not (highs or meds):
+                    html('<div class="empty" style="padding:1.2rem">No medium or high risks flagged.</div>')
+
+            note(rep.overall_valuation_caution, "warn")
+            lease_note = ("# VALUATION & LEASE ADVISORY — PRELIMINARY RISK TRIAGE NOTE\n"
+                          f"**Generated:** {datetime.now():%d %B %Y, %H:%M}\n\n> Automated preliminary triage only.\n\n"
+                          + lease_markdown(rep, src, st.session_state.get("last_sector", sector), st.session_state.get("last_engine", "n/a"))
+                          + "\n\n---\n" + RICS_REMINDER)
+            st.download_button("📥 Download lease file note (.md)", lease_note, "NI_Lease_Triage_Note.md", "text/markdown", width="stretch")
         else:
-            st.markdown("**Ready.** Pick a sample on the left (or paste your own lease text), then click **Run lease risk triage** to see WAULT to break vs expiry, "
-                        "net effective rent, clause risk flags and a surveyor verification checklist.")
+            html('<div class="empty"><div class="big">📄</div><b>Ready when you are.</b><br>Pick a sample on the left (or paste your own lease text), '
+                 'then click <b>Analyse lease</b> to see strengths vs graded risks, WAULT to break vs expiry, net effective rent '
+                 'and a surveyor verification checklist.</div>')
 
 # =========================================================
-# TAB 2
+# TAB 2 — COMPARABLES
 # =========================================================
 with tab2:
-    with st.expander("🔍 Step A: Category B Public Market Comp Scout (Live NI Search)", expanded=True):
-        st.caption("Search public NI listings for quoting-rent / asking-price evidence and send it straight into Step B below. "
-                   "Search terms only — don't type client names or confidential details here.")
+    with st.container(border=True):
+        section("Category B market scout", "Live search of public Northern Ireland listings — quoting / asking evidence. "
+                "Search terms only: don't type client names or confidential details.", "A")
         sa, sb, sc_, sd = st.columns(4)
         sa.selectbox("Asset class", SCOUT_CLASSES, key="s_class")
         sb.text_input("NI location / postcode", key="s_loc", placeholder="e.g. Belfast BT1, Lisburn BT28, Mallusk / Newtownabbey")
         sc_.text_input("Size band (sq ft)", key="s_size", placeholder="e.g. 1,500 - 3,000 sq ft")
         sd.selectbox("Deal type", DEAL_TYPES, key="s_deal")
-        st.info(SCOUT_BANNER)
-        run_scout = st.button("🔍 Scout Public NI Comparables", type="primary", width="stretch")
+        note(SCOUT_BANNER, "warn")
+        run_scout = st.button("🔍 Scout public NI comparables", type="primary", width="stretch")
 
         if run_scout:
             sp = dict(cls=st.session_state["s_class"], loc=st.session_state["s_loc"].strip() or "Belfast",
@@ -1054,50 +1409,45 @@ with tab2:
 
         scout = st.session_state.get("scout")
         if scout:
-            P = scout["params"]
-            st.caption(f"Engine: {scout['engine']} · {P['cls']} · {P['loc']} · {P['size']} · {P['deal']}")
+            Pm = scout["params"]
+            html(f'<span class="chip solid">⚙️ {esc(scout["engine"])}</span>' + "".join(
+                f'<span class="chip">{esc(x)}</span>' for x in (Pm["cls"], Pm["loc"], Pm["size"], Pm["deal"]) if x))
             if not scout["live"]:
-                st.warning("Showing synthetic illustrative Category B comps — **not live listings**. Add a Gemini API key for live search.")
-            st.dataframe(
-                [{"Property": r["property"], "Location": r["location"],
-                  "Floor area (sq ft)": f"{r['area']:,.0f}" if r["area"] else "n/a",
-                  "Quoting rent pa": gbp(r["rent"]) if r["rent"] else "n/a",
-                  "Asking price": gbp(r["price"]) if r["price"] else "n/a",
-                  "£/sq ft": f"£{r['psf']:.2f}" if r["psf"] else "n/a",
-                  "Spec notes": r["spec"], "Source": r["source"]} for r in scout["rows"]],
-                hide_index=True, width="stretch")
+                note("Showing synthetic illustrative Category B comps — **not live listings**. Add a Gemini API key for live search.", "warn")
+            html(scout_table_html(scout["rows"]))
             if scout["links"]:
-                st.markdown("**Source links (from Google Search grounding):**")
-                for title, uri in scout["links"][:10]:
-                    st.markdown(f"- [{title}]({uri})")
+                html('<div style="margin-top:.7rem"><b style="font-size:.8rem">Source links (Google Search grounding)</b><br>' + "".join(
+                    f'<a class="chip" href="{esc(u)}" target="_blank" rel="noopener">🔗 {esc(t[:60])}</a>' for t, u in scout["links"][:10]) + "</div>")
             elif scout["live"]:
                 st.caption("No grounding links were returned — verify each listing with the agent directly.")
-            st.success(f"✅ {len(scout['rows'])} comparable(s) loaded into **Step B** below. Edit them if needed, then click **Run Comparable & Appraisal Prep**.")
+            note(f"✅ {len(scout['rows'])} comparable(s) loaded into **Step B** below. Edit them if needed, then click **Run comparable analysis**.", "info")
             if scout["raw"] and scout["live"]:
                 with st.expander("Raw search output"):
                     st.markdown(scout["raw"])
 
+    st.write("")
     d_in, d_out = st.columns([1, 1.6], gap="large")
     with d_in:
-        st.subheader("Step B: Comparable Evidence Input")
-        st.selectbox("One-click NI sample comp pack:", list(SAMPLE_COMPS), key="c_sample", on_change=load_comp_sample)
-        st.selectbox("Asset class:", ASSET_CLASSES, key="c_class")
-        st.text_area("Paste subject + comparables (editable):", key="c_text", height=300,
-                     placeholder="SUBJECT | S1 | Description | 5,000 | 0 | 0 | 0 | 0 | n/a | Direct | Nov 2026 | 0 | Notes\nCOMP | C1 | Description | 4,200 | 99,750 | 5 | 6 | 0 | Completed letting | Direct | Sep 2026 | 0 | Notes")
-        with st.expander("ℹ️ Input format"):
-            st.markdown(COMP_FORMAT_HELP)
-        cls, craw = st.session_state["c_class"], st.session_state["c_text"]
-        if enable_redaction and craw.strip():
-            cproc, clog = redact_sensitive_entities(craw)
-            if clog:
-                st.caption("Local masks applied before AI: " + ", ".join(clog))
-        else:
-            cproc = craw
-        run_comps = st.button("⚡ Run Comparable & Appraisal Prep", type="primary", width="stretch")
+        with st.container(border=True):
+            section("Comparable evidence", "Subject + comps — from the scout, a sample pack, or pasted", "B")
+            st.selectbox("One-click NI sample comp pack:", list(SAMPLE_COMPS), key="c_sample", on_change=load_comp_sample)
+            st.selectbox("Asset class:", ASSET_CLASSES, key="c_class")
+            st.text_area("Paste subject + comparables (editable):", key="c_text", height=300,
+                         placeholder="SUBJECT | S1 | Description | 5,000 | 0 | 0 | 0 | 0 | n/a | Direct | Nov 2026 | 0 | Notes\nCOMP | C1 | Description | 4,200 | 99,750 | 5 | 6 | 0 | Completed letting | Direct | Sep 2026 | 0 | Notes")
+            with st.expander("ℹ️ Input format"):
+                st.markdown(COMP_FORMAT_HELP)
+            cls, craw = st.session_state["c_class"], st.session_state["c_text"]
+            if enable_redaction and craw.strip():
+                cproc, clog = redact_sensitive_entities(craw)
+                if clog:
+                    st.caption("Local masks applied before AI: " + ", ".join(clog))
+            else:
+                cproc = craw
+            run_comps = st.button("⚡ Run comparable analysis", type="primary", width="stretch")
     csig = hash((cproc, cls))
 
     with d_out:
-        st.subheader("Step B: Evidence analysis & appraisal prep")
+        section("Evidence analysis & appraisal prep", "RICS A/B/C hierarchy, net effective rents and adjustment matrix")
         if run_comps:
             if not cproc.strip():
                 st.warning("Load a sample comp pack or paste evidence on the left first.")
@@ -1128,75 +1478,122 @@ with tab2:
         if res:
             ext, rows, rcls = res["ext"], analyse_comps(res["ext"], res["cls"]), res["cls"]
             if res["sig"] != csig:
-                st.info("The evidence or asset class has changed since this analysis — click **Run Comparable & Appraisal Prep** to refresh.")
-            st.caption(f"Engine: {res['engine']} • Asset class: {rcls}")
+                note("The evidence or asset class has changed since this analysis — click **Run comparable analysis** to refresh.", "info")
+            html(f'<span class="chip solid">⚙️ {esc(res["engine"])}</span><span class="chip">🏷️ {esc(rcls)}</span>')
             cats = [r["cat"] for r in rows]
             rg = evidence_range(rows)
-            k1, k2, k3, k4 = st.columns(4)
-            k1.markdown(card("Subject size", f"{ext.subject.area_sqft:,.0f} sq ft", ext.subject.ref), unsafe_allow_html=True)
-            k2.markdown(card("Comparables", str(len(rows)), f"A: {cats.count('A')} · B: {cats.count('B')} · C: {cats.count('C')}"), unsafe_allow_html=True)
-            k3.markdown(card("Net effective range", f"£{rg[0]:.2f}–£{rg[2]:.2f}" if rg else "n/a", f"Category {rg[3]} evidence, per sq ft" if rg else "No usable evidence"), unsafe_allow_html=True)
-            k4.markdown(card("Median net effective", f"£{rg[1]:.2f}" if rg else "n/a", "per sq ft — indicative only"), unsafe_allow_html=True)
+            k1, k2 = st.columns(2)
+            k3, k4 = st.columns(2)
+            k1.markdown(card("Subject size", f"{ext.subject.area_sqft:,.0f} sq ft", ext.subject.ref, "📐", True), unsafe_allow_html=True)
+            k2.markdown(card("Comparables", str(len(rows)), f"A: {cats.count('A')} · B: {cats.count('B')} · C: {cats.count('C')}", "🗂️", True), unsafe_allow_html=True)
+            k3.markdown(card("Net effective range", f"£{rg[0]:.2f}–£{rg[2]:.2f}" if rg else "n/a",
+                             f"Category {rg[3]} evidence, per sq ft" if rg else "No usable evidence", "📊", True), unsafe_allow_html=True)
+            k4.markdown(card("Median net effective", f"£{rg[1]:.2f}" if rg else "n/a", "per sq ft — indicative only", "🎯", True), unsafe_allow_html=True)
             if rg and rg[3] == "B":
-                st.warning("No Category A evidence: the range is built from Category B comps and needs adjustment before use.")
+                note("No Category A evidence: the range is built from Category B comps and needs adjustment before use.", "warn")
 
-            st.markdown("##### Side-by-side adjustment matrix")
-            st.caption("Adj. = direction the comp's rent should move to reflect the subject (+ up, − down, = none). Net effective = headline less rent-free and capital contributions, spread over the term certain.")
-            st.markdown(matrix_html(ext.subject, rows), unsafe_allow_html=True)
+            # ---- evidence mix donut + NER chart
+            g1, g2 = st.columns([1, 1.7])
+            with g1:
+                with st.container(border=True):
+                    html('<div class="mini">RICS evidence mix</div>')
+                    plot(donut([cats.count("A"), cats.count("B"), cats.count("C")], ["Category A", "Category B", "Category C"],
+                               [P["low"], P["med"], P["catc"]], len(rows), "Comps", height=160))
+                    html(legend([("Cat A · completed, direct", cats.count("A"), P["low"]),
+                                 ("Cat B · asking / adjusted", cats.count("B"), P["med"]),
+                                 ("Cat C · background", cats.count("C"), P["catc"])]))
+            with g2:
+                with st.container(border=True):
+                    html('<div class="mini">Net effective £/sq ft by comparable</div>')
+                    pr = [r for r in rows if r["ner_psf"]]
+                    if pr:
+                        import plotly.graph_objects as go
+                        ccol = {"A": P["low"], "B": P["med"], "C": P["catc"]}
+                        fig = go.Figure(go.Bar(
+                            y=[r["comp"].ref for r in pr][::-1], x=[r["ner_psf"] for r in pr][::-1], orientation="h",
+                            marker=dict(color=[ccol[r["cat"]] for r in pr][::-1], cornerradius=6),
+                            text=[f"£{r['ner_psf']:.2f}" for r in pr][::-1], textposition="outside", cliponaxis=False,
+                            hovertext=[r["comp"].description for r in pr][::-1], hoverinfo="text+x"))
+                        if rg:
+                            fig.add_vline(x=rg[1], line=dict(color=P["navy"], dash="dot", width=2),
+                                          annotation_text=f"Median £{rg[1]:.2f}", annotation_position="top",
+                                          annotation_font=dict(size=11, color=P["navy"]))
+                        fig.update_layout(height=max(190, 36 * len(pr) + 60), margin=dict(l=0, r=40, t=24, b=0),
+                                          paper_bgcolor="rgba(0,0,0,0)", plot_bgcolor="rgba(0,0,0,0)",
+                                          font=dict(family="Inter, sans-serif", color=P["ink"], size=12),
+                                          xaxis=dict(showgrid=True, gridcolor=P["line"], tickprefix="£", zeroline=False),
+                                          yaxis=dict(showgrid=False), bargap=.35)
+                        plot(fig)
+                    else:
+                        st.caption("No comparables with both area and rent to chart.")
 
-            st.markdown("##### Comparable detail")
-            for r in rows:
-                c = r["comp"]
-                with st.expander(f"{c.ref} — {c.description}  (Cat {r['cat']})"):
-                    st.markdown(f'<span class="pill cat-{r["cat"].lower()}">Category {r["cat"]}</span> {esc(r["cat_why"])}', unsafe_allow_html=True)
-                    if r["ner_psf"]:
-                        st.markdown(f"- **Headline:** {gbp(c.headline_rent_pa)} pa ({gbp(r['headline_psf'], 2)} /sq ft) over {c.term_years:g} yrs\n"
-                                    f"- **Incentives:** {c.rent_free_months:g} months rent-free, {gbp(c.capital_contribution)} contribution\n"
-                                    f"- **Net effective:** {gbp(r['ner_pa'])} pa ({gbp(r['ner_psf'], 2)} /sq ft)"
-                                    + (f"\n- **Zone A:** {gbp(c.zone_a_psf, 2)} /sq ft" if c.zone_a_psf else ""))
-                    if c.notes: st.markdown(f"- **Notes:** {c.notes}")
-                    for a in r["alerts"]: st.markdown(f"⚠️ {a}")
-
-            if ext.market_flags:
-                with st.expander(f"🚩 {rcls} market flags", expanded=True):
-                    for f in ext.market_flags: st.markdown(f"- {f}")
-            with st.expander("✅ Registered Valuer verification checklist", expanded=True):
-                for q in ext.verification_questions or CLASS_CHECKS[rcls]: st.markdown(f"- {q}")
-            st.warning(RICS_REMINDER)
-
-            parts = ["# VALUATION PREP NOTE — LEASE TRIAGE & COMPARABLE EVIDENCE", f"**Generated:** {datetime.now():%d %B %Y, %H:%M}", ""]
-            if "last_report" in st.session_state:
-                parts += [lease_markdown(st.session_state["last_report"], st.session_state.get("last_source", ""),
-                                         st.session_state.get("last_sector", ""), st.session_state.get("last_engine", "n/a")), ""]
-            else:
-                parts += ["*(No lease triage run in this session — Part A omitted.)*", ""]
-            parts += [comp_markdown(ext, rows, rcls, res["engine"]), ""]
-            _sc = st.session_state.get("scout")
-            if _sc and _sc.get("live") and _sc.get("links"):
-                parts += ["### Public Listing Sources (Category B — quoting evidence)"] + [f"- [{t}]({u})" for t, u in _sc["links"][:10]] + [""]
-            parts += ["---", RICS_REMINDER]
-            st.download_button("📥 Download combined valuation prep note (.md)", "\n".join(parts), "NI_Valuation_Prep_Note.md",
-                               "text/markdown", width="stretch")
         else:
-            st.markdown("**Ready.** Choose a **sample comp pack** on the left (one click), then **Run Comparable & Appraisal Prep**. You'll get RICS Category A/B/C tags, "
-                        "deterministic net effective rents, an adjustment matrix and a Registered Valuer checklist. Or paste your own evidence.")
+            html('<div class="empty"><div class="big">📊</div><b>No analysis yet.</b><br>Run the <b>Category B scout</b> above, or choose a '
+                 '<b>sample comp pack</b> on the left, then <b>Run comparable analysis</b>. You\'ll get RICS Category A/B/C tags, '
+                 'net effective rents, an adjustment matrix and a Registered Valuer checklist.</div>')
+
+    if res:
+        st.write("")
+        section("Side-by-side adjustment matrix", "Adj. = direction the comp's rent should move to reflect the subject. "
+                "Net effective = headline less rent-free and capital contributions, spread over the term certain.")
+        html(matrix_html(ext.subject, rows))
+        st.write("")
+
+        section("Comparable detail")
+        for r in rows:
+            c = r["comp"]
+            with st.expander(f"{c.ref} — {c.description}  ·  Cat {r['cat']}"):
+                html(f'<span class="pill cat-{r["cat"].lower()}">Category {r["cat"]}</span> &nbsp;<small>{esc(r["cat_why"])}</small>')
+                if r["ner_psf"]:
+                    st.markdown(f"- **Headline:** {gbp(c.headline_rent_pa)} pa ({gbp(r['headline_psf'], 2)} /sq ft) over {c.term_years:g} yrs\n"
+                                f"- **Incentives:** {c.rent_free_months:g} months rent-free, {gbp(c.capital_contribution)} contribution\n"
+                                f"- **Net effective:** {gbp(r['ner_pa'])} pa ({gbp(r['ner_psf'], 2)} /sq ft)"
+                                + (f"\n- **Zone A:** {gbp(c.zone_a_psf, 2)} /sq ft" if c.zone_a_psf else ""))
+                if c.notes: st.markdown(f"- **Notes:** {c.notes}")
+                for a in r["alerts"]: st.markdown(f"⚠️ {a}")
+
+        f1, f2 = st.columns(2)
+        if ext.market_flags:
+            f1.markdown(f'<div class="panel"><div class="ph">🚩 {esc(rcls)} market flags</div><ul class="checks flags">'
+                        + "".join(f"<li>{esc(x)}</li>" for x in ext.market_flags) + "</ul></div>", unsafe_allow_html=True)
+        (f2 if ext.market_flags else f1).markdown(
+            '<div class="panel"><div class="ph">✅ Registered Valuer checklist</div><ul class="checks">'
+            + "".join(f"<li>{esc(q)}</li>" for q in (ext.verification_questions or CLASS_CHECKS[rcls])) + "</ul></div>", unsafe_allow_html=True)
+        note(RICS_REMINDER, "warn")
+
+        parts = ["# VALUATION PREP NOTE — LEASE TRIAGE & COMPARABLE EVIDENCE", f"**Generated:** {datetime.now():%d %B %Y, %H:%M}", ""]
+        if "last_report" in st.session_state:
+            parts += [lease_markdown(st.session_state["last_report"], st.session_state.get("last_source", ""),
+                                     st.session_state.get("last_sector", ""), st.session_state.get("last_engine", "n/a")), ""]
+        else:
+            parts += ["*(No lease triage run in this session — Part A omitted.)*", ""]
+        parts += [comp_markdown(ext, rows, rcls, res["engine"]), ""]
+        _sc = st.session_state.get("scout")
+        if _sc and _sc.get("live") and _sc.get("links"):
+            parts += ["### Public Listing Sources (Category B — quoting evidence)"] + [f"- [{t}]({u})" for t, u in _sc["links"][:10]] + [""]
+        parts += ["---", RICS_REMINDER]
+        st.download_button("📥 Download combined valuation prep note (.md)", "\n".join(parts), "NI_Valuation_Prep_Note.md",
+                           "text/markdown", width="stretch")
 
     # ---- calculators ----------------------------------------------------------
-    st.divider()
-    st.subheader("🧮 Calculators (deterministic — no AI)")
-    cc1, cc2 = st.columns(2, gap="large")
+    st.write("")
+    section("Calculators", "Deterministic arithmetic — no AI", "∑")
+    cc1, cc2, cc3 = st.columns(3, gap="medium")
     with cc1:
-        with st.expander("Net effective rent", expanded=False):
+        with st.container(border=True):
+            html('<div class="sec"><div class="tt" style="font-size:.95rem">💷 Net effective rent</div></div>')
             a1, a2 = st.columns(2)
             hr = a1.number_input("Headline rent (£ pa)", 0.0, value=100000.0, step=1000.0, key="k_hr")
             ar = a2.number_input("Floor area (sq ft)", 1.0, value=5000.0, step=100.0, key="k_ar")
-            tm = a1.number_input("Term / years to break (certain)", 0.0, value=5.0, step=0.5, key="k_tm")
+            tm = a1.number_input("Term to break (yrs)", 0.0, value=5.0, step=0.5, key="k_tm")
             rfm = a2.number_input("Rent-free (months)", 0.0, value=6.0, step=1.0, key="k_rf")
             cap_ = a1.number_input("Capital contribution (£)", 0.0, value=0.0, step=1000.0, key="k_cap")
             n_ = net_effective_pa(hr, tm, rfm, cap_)
-            st.markdown(f"**Net effective rent:** {gbp(n_)} pa · **{gbp(n_ / ar, 2)}/sq ft** (headline {gbp(hr / ar, 2)}/sq ft; "
-                        f"{(1 - n_ / hr) * 100 if hr else 0:.1f}% leakage)")
-        with st.expander("Yield & capital value"):
+            html(card("Net effective rent", f"{gbp(n_ / ar, 2)}/sq ft",
+                      f"{gbp(n_)} pa · headline {gbp(hr / ar, 2)}/sq ft · {(1 - n_ / hr) * 100 if hr else 0:.1f}% leakage", accent=True))
+    with cc2:
+        with st.container(border=True):
+            html('<div class="sec"><div class="tt" style="font-size:.95rem">📈 Yield & capital value</div></div>')
             b1, b2 = st.columns(2)
             nr = b1.number_input("Net rent (£ pa)", 0.0, value=100000.0, step=1000.0, key="k_nr")
             ny = b2.number_input("Net initial yield (%)", 0.1, value=7.5, step=0.25, key="k_ny")
@@ -1204,36 +1601,39 @@ with tab2:
             cx = b2.number_input("Capex deduction (£)", 0.0, value=0.0, step=5000.0, key="k_cx")
             gross = nr / (ny / 100)
             val = gross / (1 + pc / 100) - cx
-            st.markdown(f"**Gross value (before costs):** {gbp(gross)} · **Net value after costs & capex:** {gbp(val)}")
+            html(card("Net value after costs & capex", gbp(val), f"Gross value before costs {gbp(gross)}", accent=True))
             st.caption("Illustrative arithmetic: yield evidence must come from comparable investment sales.")
-    with cc2:
-        with st.expander(f"Asset-class helper: {cls}", expanded=True):
+    with cc3:
+        with st.container(border=True):
+            html(f'<div class="sec"><div class="tt" style="font-size:.95rem">🧩 Asset-class helper</div></div><span class="chip solid">{esc(cls)}</span>')
             if cls == "Retail":
                 r1, r2 = st.columns(2)
                 rent_ = r1.number_input("Rent (£ pa)", 0.0, value=40000.0, step=1000.0, key="k_rr")
                 nav = r2.number_input("NAV (£)", 0.0, value=35000.0, step=1000.0, key="k_nav")
-                pp = r1.number_input("Rate poundage (pence in £) — check LPS", 0.0, value=58.0, step=1.0, key="k_pp")
+                pp = r1.number_input("Poundage (p in £) — LPS", 0.0, value=58.0, step=1.0, key="k_pp")
                 sc = r2.number_input("Service charge (£ pa)", 0.0, value=3000.0, step=500.0, key="k_sc")
                 to = r1.number_input("Tenant turnover (£ pa)", 0.0, value=350000.0, step=10000.0, key="k_to")
                 rates = nav * pp / 100
                 ocr = (rent_ + rates + sc) / to * 100 if to else 0
-                st.markdown(f"**Rates:** {gbp(rates)} pa · **Occupancy cost:** {gbp(rent_ + rates + sc)} pa = **{ocr:.1f}% of turnover**")
+                html(card("Occupancy cost", f"{ocr:.1f}% of turnover", f"Rates {gbp(rates)} pa · total {gbp(rent_ + rates + sc)} pa", accent=True))
                 st.caption("Poundage is illustrative — obtain current figures from LPS. Benchmark occupancy cost by trade; high ratios signal affordability risk.")
             elif cls == "Office":
                 o1, o2 = st.columns(2)
                 orent = o1.number_input("Headline rent (£ pa)", 0.0, value=99750.0, step=1000.0, key="k_or")
                 oar = o2.number_input("Area (sq ft)", 1.0, value=4200.0, step=100.0, key="k_oa")
-                sp = o1.number_input("Car spaces included", 0, value=2, key="k_sp")
+                spc = o1.number_input("Car spaces included", 0, value=2, key="k_sp")
                 spr = o2.number_input("Value per space (£ pa)", 0.0, value=1500.0, step=100.0, key="k_spr")
-                st.markdown(f"**Office-only rent:** {gbp((orent - sp * spr) / oar, 2)}/sq ft (all-in {gbp(orent / oar, 2)}/sq ft)")
+                html(card("Office-only rent", f"{gbp((orent - spc * spr) / oar, 2)}/sq ft", f"All-in {gbp(orent / oar, 2)}/sq ft", accent=True))
             elif cls == "Residential & Development Land":
                 st.markdown("**Gross-to-net yield (multi-unit)**")
-                g1, g2 = st.columns(2)
-                price = g1.number_input("Price (£)", 1.0, value=2000000.0, step=50000.0, key="k_pr")
-                grent = g2.number_input("Gross rent (£ pa)", 0.0, value=150000.0, step=1000.0, key="k_gr")
-                leak = g1.number_input("Leakage: voids+mgmt+repairs+ins (% of gross)", 0.0, value=22.0, step=1.0, key="k_lk")
+                g1_, g2_ = st.columns(2)
+                price = g1_.number_input("Price (£)", 1.0, value=2000000.0, step=50000.0, key="k_pr")
+                grent = g2_.number_input("Gross rent (£ pa)", 0.0, value=150000.0, step=1000.0, key="k_gr")
+                leak = g1_.number_input("Leakage (% of gross)", 0.0, value=22.0, step=1.0, key="k_lk",
+                                        help="Voids + management + repairs + insurance")
                 net_ = grent * (1 - leak / 100)
-                st.markdown(f"Gross yield **{grent / price * 100:.2f}%** → net yield **{net_ / price / (1.068) * 100:.2f}%** after {leak:.0f}% leakage and 6.8% costs")
+                html(card("Net yield", f"{net_ / price / (1.068) * 100:.2f}%",
+                          f"Gross {grent / price * 100:.2f}% · after {leak:.0f}% leakage and 6.8% costs", accent=True))
                 st.markdown("**Residual land value**")
                 s1, s2 = st.columns(2)
                 gdv = s1.number_input("GDV (£)", 0.0, value=12000000.0, step=100000.0, key="k_gdv")
@@ -1244,17 +1644,18 @@ with tab2:
                 ab = s2.number_input("Abnormals / NI Water / S76 (£)", 0.0, value=250000.0, step=10000.0, key="k_ab")
                 costs = bc * (1 + fees / 100) + ab
                 resid = (gdv * 0.98 - gdv * prof / 100 - costs * (1 + fin / 100)) / 1.068
-                st.markdown(f"**Indicative residual land value:** {gbp(resid)} (assumes 2% sales costs and 6.8% acquisition costs)")
+                html(card("Indicative residual land value", gbp(resid), "Assumes 2% sales costs and 6.8% acquisition costs", accent=True))
             else:
                 i1, i2 = st.columns(2)
                 bld = i1.number_input("Building (sq ft)", 1.0, value=25000.0, step=500.0, key="k_bld")
                 site = i2.number_input("Site (sq ft)", 1.0, value=62500.0, step=500.0, key="k_site")
-                st.markdown(f"**Site cover:** {bld / site * 100:.0f}% · **Yard-to-building ratio:** {max(site - bld, 0) / bld:.2f}:1")
+                html(card("Site cover", f"{bld / site * 100:.0f}%", f"Yard-to-building ratio {max(site - bld, 0) / bld:.2f}:1", accent=True))
                 st.markdown("**Profits method (FMOP)**")
-                f1, f2 = st.columns(2)
-                fm = f1.number_input("FMOP EBITDA (£ pa)", 0.0, value=400000.0, step=10000.0, key="k_fm")
-                opr = f2.number_input("Operator's return (£ pa)", 0.0, value=150000.0, step=10000.0, key="k_op")
-                yl = f1.number_input("Yield (%)", 0.1, value=8.0, step=0.25, key="k_yl")
+                f1_, f2_ = st.columns(2)
+                fm = f1_.number_input("FMOP EBITDA (£ pa)", 0.0, value=400000.0, step=10000.0, key="k_fm")
+                opr = f2_.number_input("Operator's return (£ pa)", 0.0, value=150000.0, step=10000.0, key="k_op")
+                yl = f1_.number_input("Yield (%)", 0.1, value=8.0, step=0.25, key="k_yl")
                 div = max(fm - opr, 0)
-                st.markdown(f"**Divisible balance (rent):** {gbp(div)} pa · **Rent cover:** {fm / div if div else 0:.2f}x · **Capital value:** {gbp(div / (yl / 100))}")
+                html(card("Capital value (profits)", gbp(div / (yl / 100)),
+                          f"Divisible balance {gbp(div)} pa · rent cover {fm / div if div else 0:.2f}x", accent=True))
                 st.caption("Profits method inputs must come from verified trading accounts (3 years) and an assessment of the operator's return.")
