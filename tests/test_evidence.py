@@ -140,3 +140,14 @@ def test_sample_packs_load():
         subject, comps, cls = ev.load_sample(name)
         assert subject["area_sqft"] > 0 and len(comps) >= 5 and cls in ev.ASSET_CLASSES
         assert all(c["origin"] == "sample" for c in comps)
+
+
+def test_import_direct_only_in_subject_submarket():
+    f = SAMPLE_CSV
+    df = ev.read_upload(f, open(f, "rb").read())
+    rows, warns = ev.apply_mapping(df, ev.auto_map(df.columns), direct_submarket="Belfast CBD")
+    cbd = [r for r in rows if "Sub-market: Belfast CBD" in r["notes"]]
+    other = [r for r in rows if "Sub-market: Belfast CBD" not in r["notes"]]
+    assert cbd and all(r["similarity"] == "Direct" for r in cbd)
+    assert other and all(r["similarity"] == "Adjacent / indirect" for r in other)
+    assert not any("similarity" in w.lower() for w in warns)

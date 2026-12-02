@@ -523,8 +523,12 @@ def read_upload(name: str, data: bytes) -> pd.DataFrame:
     return df
 
 
-def apply_mapping(df: pd.DataFrame, mapping: dict, today: date | None = None):
-    """Convert an uploaded deal log into comp rows. Returns (rows, warnings)."""
+def apply_mapping(df: pd.DataFrame, mapping: dict, today: date | None = None, direct_submarket: str | None = None):
+    """Convert an uploaded deal log into comp rows. Returns (rows, warnings).
+
+    ``direct_submarket``: when the log has a sub-market column, deals in this sub-market are tagged 'Direct'
+    and all others 'Adjacent / indirect'.
+    """
     warns = []
     missing = [IMPORT_TARGETS[k][0] for k, (_, _, req) in IMPORT_TARGETS.items() if req and not mapping.get(k)]
     if missing:
@@ -556,12 +560,14 @@ def apply_mapping(df: pd.DataFrame, mapping: dict, today: date | None = None):
             term_years=_num(get(r, "term_years")), break_years=_num(get(r, "break_years")),
             rent_free_months=_num(get(r, "rent_free_months")), capital_contribution=_num(get(r, "capital_contribution")),
             basis=normalise_basis(get(r, "basis")),
-            similarity=normalise_similarity(get(r, "similarity")) if mapping.get("similarity") else "Direct",
+            similarity=(normalise_similarity(get(r, "similarity")) if mapping.get("similarity")
+                        else ("Direct" if sub.lower() == str(direct_submarket).lower() else "Adjacent / indirect")
+                        if direct_submarket and mapping.get("submarket") else "Direct"),
             date=to_date(get(r, "date")), zone_a_psf=_num(get(r, "zone_a_psf")),
             source=str(get(r, "source") or "").replace("nan", "").strip() or "Internal deal log",
             confidential=to_bool(get(r, "confidential")),
             notes="; ".join(x for x in notes if x and x.lower() != "nan")))
-    if not mapping.get("similarity"):
+    if not mapping.get("similarity") and not (direct_submarket and mapping.get("submarket")):
         warns.append("No similarity column mapped — every imported deal is set to 'Direct'. Review against the subject.")
     if not mapping.get("date"):
         warns.append("No date column mapped — deals cannot be time-adjusted or aged; add dates in the grid.")
