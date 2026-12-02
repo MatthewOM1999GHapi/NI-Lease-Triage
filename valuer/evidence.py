@@ -1,0 +1,635 @@
+"""Evidence handling: grid schema, converters (AI / scout / pipe text / sample packs), append,
+deal-log import with flexible column mapping, anonymisation and job save/load.
+No Streamlit here so everything is unit-testable.
+"""
+from __future__ import annotations
+
+import io
+import json
+import re
+from datetime import date, datetime
+from typing import Literal
+
+import pandas as pd
+from pydantic import BaseModel, Field
+
+from .calcs import ADJ_KEYS, BASES, SIMILARITY, fnum, to_date
+
+ASSET_CLASSES = ["Retail", "Office", "Residential & Development Land", "Specialist & Industrial"]
+ORIGINS = {"manual": "Manual", "scout": "Scout", "import": "Import", "ai": "AI paste", "sample": "Sample pack", "job": "Saved job"}
+
+# ---------------------------------------------------------------- grid schema
+COMP_FIELDS = [  # key, label
+    ("ref", "Ref"), ("origin", "Origin"), ("description", "Address / description"), ("tenant", "Tenant"),
+    ("area_sqft", "Area (sq ft)"), ("headline_rent_pa", "Headline rent £ pa"), ("term_years", "Term (yrs)"),
+    ("break_years", "First break (yr)"), ("rent_free_months", "Rent-free (months)"),
+    ("capital_contribution", "Capital contribution £"), ("basis", "Basis"), ("similarity", "Similarity"),
+    ("date", "Date"), ("zone_a_psf", "Zone A £/sq ft"), ("source", "Source"), ("confidential", "Confidential"),
+    ("notes", "Notes / spec"),
+]
+COMP_KEYS = [k for k, _ in COMP_FIELDS]
+NUM_KEYS = ["area_sqft", "headline_rent_pa", "term_years", "break_years", "rent_free_months", "capital_contribution", "zone_a_psf"]
+TEXT_KEYS = ["ref", "origin", "description", "tenant", "basis", "similarity", "source", "notes"]
+
+SUBJECT_FIELDS = [("ref", "Ref"), ("description", "Address / description"), ("area_sqft", "Area (sq ft)"),
+                  ("itza_sqft", "ITZA (sq ft, retail)"), ("epc", "EPC"), ("eaves_m", "Eaves (m)"), ("notes", "Notes / spec")]
+SUBJECT_KEYS = [k for k, _ in SUBJECT_FIELDS]
+
+
+def blank_comp(**kw) -> dict:
+    c = dict(ref="", origin="manual", description="", tenant="", area_sqft=0.0, headline_rent_pa=0.0, term_years=0.0,
+             break_years=0.0, rent_free_months=0.0, capital_contribution=0.0, basis="Completed letting",
+             similarity="Direct", date=None, zone_a_psf=0.0, source="", confidential=False, notes="")
+    c.update({k: v for k, v in kw.items() if k in c or k == "ai_hint"})
+    return c
+
+
+def blank_subject(**kw) -> dict:
+    s = dict(ref="S1", description="", area_sqft=0.0, itza_sqft=0.0, epc="", eaves_m=0.0, notes="")
+    s.update({k: v for k, v in kw.items() if k in s})
+    return s
+
+
+def comps_df(rows) -> pd.DataFrame:
+    """Typed DataFrame for st.data_editor (dates as datetime64 so DateColumn works)."""
+    df = pd.DataFrame([{k: r.get(k) for k in COMP_KEYS} for r in rows], columns=COMP_KEYS)
+    for k in NUM_KEYS:
+        df[k] = pd.to_numeric(df[k], errors="coerce").fillna(0.0).astype(float)
+    for k in TEXT_KEYS:
+        df[k] = df[k].fillna("").astype(str)
+    df["confidential"] = df["confidential"].map(to_bool).astype(bool)
+    df["date"] = pd.to_datetime(df["date"].map(to_date), errors="coerce")
+    return df.reset_index(drop=True)
+
+
+def subject_df(s: dict) -> pd.DataFrame:
+    df = pd.DataFrame([{k: s.get(k) for k in SUBJECT_KEYS}], columns=SUBJECT_KEYS)
+    for k in ("area_sqft", "itza_sqft", "eaves_m"):
+        df[k] = pd.to_numeric(df[k], errors="coerce").fillna(0.0).astype(float)
+    for k in ("ref", "description", "epc", "notes"):
+        df[k] = df[k].fillna("").astype(str)
+    return df
+
+
+def records(df: pd.DataFrame) -> list[dict]:
+    """DataFrame -> list of plain dicts (python types, dates as date, blank rows dropped)."""
+    out = []
+    if df is None or df.empty:
+        return out
+    for r in df.to_dict("records"):
+        r = {k: (None if (isinstance(v, float) and v != v) or v is pd.NaT else v) for k, v in r.items()}
+        if "date" in r:
+            r["date"] = to_date(r["date"])
+        for k in NUM_KEYS + ["itza_sqft", "eaves_m"]:
+            if k in r:
+                r[k] = fnum(r[k])
+        for k in TEXT_KEYS + ["epc"]:
+            if k in r and r[k] is None:
+                r[k] = ""
+        if "confidential" in r:
+            r["confidential"] = to_bool(r["confidential"])
+        if not any(str(r.get(k) or "").strip() for k in ("description", "notes")) and not fnum(r.get("headline_rent_pa")) \
+                and not fnum(r.get("area_sqft")):
+            continue  # blank row added in the editor
+        out.append(r)
+    return out
+
+
+def subject_record(df: pd.DataFrame) -> dict:
+    if df is None or df.empty:
+        return blank_subject()
+    r = df.iloc[0].to_dict()
+    s = blank_subject(**{k: ("" if (isinstance(v, float) and v != v) else v) for k, v in r.items()})
+    for k in ("area_sqft", "itza_sqft", "eaves_m"):
+        s[k] = fnum(s[k])
+    # EPC / eaves feed the adjustment heuristics through the notes text
+    extra = []
+    if s["epc"] and not re.search(r"epc", s["notes"], re.I):
+        extra.append(f"EPC {s['epc']}")
+    if s["eaves_m"] and "eaves" not in s["notes"].lower():
+        extra.append(f"{s['eaves_m']:g} m eaves")
+    s["notes"] = "; ".join([x for x in [s["notes"]] + extra if x])
+    return s
+
+
+def subject_is_blank(s: dict) -> bool:
+    return not str(s.get("description") or "").strip() and not fnum(s.get("area_sqft"))
+
+
+# ---------------------------------------------------------------- normalisers
+def to_bool(x) -> bool:
+    if isinstance(x, bool):
+        return x
+    if x is None or (isinstance(x, float) and x != x):
+        return False
+    return str(x).strip().lower() in ("y", "yes", "true", "1", "x", "✓", "confidential")
+
+
+def normalise_basis(text) -> str:
+    b = str(text or "").strip().lower()
+    if not b or b == "nan":
+        return "Completed letting"
+    if re.search(r"comment|background|research|market view", b):
+        return "Market commentary"
+    if re.search(r"ask|quot|to let|available|marketing|guide", b):
+        return "Asking / quoting"
+    if re.search(r"agreed|offer|hots|heads|sstc|pending|in legals", b):
+        return "Agreed terms / under offer"
+    if re.search(r"complet|let\b|signed|exchanged|done|achieved|letting|settled", b):
+        return "Completed letting"
+    return "Completed letting"
+
+
+def normalise_similarity(text) -> str:
+    return "Direct" if re.search(r"direct", str(text or ""), re.I) else "Adjacent / indirect"
+
+
+def _num(s) -> float:
+    if isinstance(s, (int, float)):
+        return fnum(s)
+    s = re.sub(r"[£,\s]|sq\s*ft|months?|years?|yrs?|psf", "", str(s or ""), flags=re.I)
+    m = re.search(r"-?\d+(?:\.\d+)?", s)
+    return float(m.group()) if m else 0.0
+
+
+# ---------------------------------------------------------------- append / renumber
+def next_refs(existing_refs, n, prefix="C"):
+    used = {str(r).strip().upper() for r in existing_refs}
+    nums = [int(m.group(1)) for r in used for m in [re.match(rf"{prefix}(\d+)$", r)] if m]
+    i, out = (max(nums) if nums else 0), []
+    while len(out) < n:
+        i += 1
+        if f"{prefix}{i}" not in used:
+            out.append(f"{prefix}{i}")
+    return out
+
+
+def append_comps(existing: list[dict], new: list[dict], mode: str = "add") -> list[dict]:
+    """Add new comps after the existing ones (default) or replace them. New refs never clash."""
+    base = [] if mode == "replace" else [dict(r) for r in existing]
+    refs = next_refs([r.get("ref") for r in base], len(new))
+    added = []
+    for r, ref in zip(new, refs):
+        r = dict(r)
+        r["ref"] = ref
+        added.append(r)
+    out = base + added
+    # also fix any duplicate refs already present (e.g. hand-typed)
+    seen = set()
+    for r in out:
+        if not r.get("ref") or r["ref"] in seen:
+            r["ref"] = next_refs([x.get("ref") for x in out], 1)[0]
+        seen.add(r["ref"])
+    return out
+
+
+# ---------------------------------------------------------------- AI extraction models
+Basis = Literal["Completed letting", "Agreed terms / under offer", "Asking / quoting", "Market commentary"]
+Similarity = Literal["Direct", "Adjacent / indirect"]
+
+
+class Comp(BaseModel):
+    ref: str
+    description: str = Field(description="Location, type and specification")
+    area_sqft: float = Field(description="Area in sq ft; 0 if not stated")
+    headline_rent_pa: float = Field(description="Headline rent £ per annum; 0 if not stated")
+    term_years: float = Field(description="Full lease term in years; 0 if not stated")
+    break_years: float = Field(description="Year of the first tenant break option; 0 if none stated")
+    rent_free_months: float
+    capital_contribution: float = Field(description="Landlord capital contribution in £")
+    basis: Basis
+    similarity: Similarity
+    date: str = Field(description="Transaction / quoting date, e.g. 'Sep 2026'")
+    zone_a_psf: float = Field(description="Zone A £/sq ft if stated (retail), else 0")
+    source: str = Field(description="Agent, website or 'internal deal log' if stated, else ''")
+    notes: str
+    adjustment_hint: Literal["+", "-", "="] = Field(description="Location/specification adjustment of THIS comp to reflect the SUBJECT: + adjust up, - adjust down")
+    adjustment_reason: str
+
+
+class CompExtraction(BaseModel):
+    subject: Comp
+    comps: list[Comp]
+    market_flags: list[str]
+    verification_questions: list[str]
+
+
+def rows_from_extraction(ext: CompExtraction):
+    s = ext.subject
+    subject = blank_subject(ref="S1", description=s.description, area_sqft=s.area_sqft, notes=s.notes)
+    comps = []
+    for c in ext.comps:
+        notes = c.notes + (f" · AI: {c.adjustment_reason}" if c.adjustment_reason else "")
+        comps.append(blank_comp(origin="ai", description=c.description, area_sqft=c.area_sqft,
+                                headline_rent_pa=c.headline_rent_pa, term_years=c.term_years, break_years=c.break_years,
+                                rent_free_months=c.rent_free_months, capital_contribution=c.capital_contribution,
+                                basis=c.basis, similarity=c.similarity, date=to_date(c.date), zone_a_psf=c.zone_a_psf,
+                                source=c.source or "AI extraction", notes=notes, ai_hint=c.adjustment_hint))
+    return subject, comps, ext.market_flags, ext.verification_questions
+
+
+COMP_SYSTEM = """
+You are a Northern Ireland commercial property comparable-evidence analyst supporting a RICS Registered Valuer.
+Extract the subject asset and every comparable from the evidence text into the schema.
+RULES:
+1. NEVER invent figures. If a value is not stated use 0 (numbers) or "" (text).
+2. headline_rent_pa is total £ per annum (convert £ per sq ft x area only if both are stated). term_years is the full lease term; break_years is the year of the first tenant break (0 if none).
+3. basis: 'Completed letting' only for completed transactions; asking/quoting rents are 'Asking / quoting'; agreed but unsigned are 'Agreed terms / under offer'; agent commentary is 'Market commentary'.
+4. similarity: 'Direct' if same sub-market and use/specification; otherwise 'Adjacent / indirect'.
+5. adjustment_hint: judge only location/specification differences of each comp relative to the SUBJECT ('+' adjust comp rent up, '-' down, '=' none) and explain briefly in adjustment_reason. Do not adjust for size, date or incentives (computed separately).
+6. market_flags: 3-6 short risk flags specific to the asset class (e.g. Retail: ITZA/Zone A vs overall rate, turnover rents, LPS NAV rates and service charge affordability; Office: Grade A vs suburban vs flex, car parking separation, EPC/capex obsolescence; Residential & Development: gross-to-net yield leakage, residual/GDV, planning, NI Water constraints; Specialist & Industrial: eaves height, yard ratio, loading doors, FMOP profits method).
+7. verification_questions: 3-5 specific checks for the Registered Valuer. Use Northern Ireland context (LPS, Business Tenancies (NI) Order 1996, NI Planning), not England-only rules.
+8. source: the agent, website or 'internal deal log' if stated.
+9. Redacted placeholders such as [ENTITY_1] are intentional.
+"""
+
+CLASS_CHECKS = {
+    "Retail": [
+        "Confirm ITZA / Zone A measurement basis for the subject and every comp so Zone A £/sq ft is like-for-like.",
+        "Identify turnover-linked rents: adopt base rent only unless turnover is evidenced and the top-up is reliable.",
+        "Obtain current NAV and rate poundage from Land & Property Services (LPS) / the council and test occupancy cost and service charge affordability.",
+        "Confirm permitted use against the Planning (Use Classes) Order (Northern Ireland) 2015 and any user restrictions in the lease.",
+    ],
+    "Office": [
+        "Separate car parking from office rent (£ per space) so office-only £/sq ft is comparable.",
+        "Check EPC ratings and energy-efficiency requirements in Northern Ireland (these differ from England's MEES regime) and price refurbishment capex for E–G rated space.",
+        "For flex / serviced comps confirm strip-out, reinstatement and dilapidations liabilities.",
+        "Verify incentives (rent-free, capital contributions, breaks) directly with the agents or tenants.",
+    ],
+    "Residential & Development Land": [
+        "Investment units: reconcile gross to net yield (voids, management, repairs, insurance, service charge leakage).",
+        "Development land: prepare a residual appraisal (GDV, build cost, fees, finance, profit on GDV, abnormals) with sensitivities.",
+        "Check planning status and conditions via the Planning Portal NI / council, plus developer contributions.",
+        "Confirm NI Water capacity (e.g. Wastewater Impact Assessment), drainage/flood constraints and abnormal ground costs.",
+    ],
+    "Specialist & Industrial": [
+        "Compare eaves height, yard depth/ratio, loading doors, floor loading and power supply with each comp.",
+        "Leisure/specialist: obtain 3 years' accounts to establish Fair Maintainable Operating Profit (FMOP) before applying the profits method.",
+        "Test trading potential against alternative use value and confirm licensing and planning use class.",
+        "Check contamination, specialist plant and any special purchaser assumptions.",
+    ],
+}
+
+# ---------------------------------------------------------------- pipe-text parser (offline fallback for AI paste)
+COMP_FORMAT_HELP = (
+    "**Offline format (one line each, `|` separated):**  \n"
+    "`ROLE | Ref | Description | Sq ft | Headline rent pa | Term yrs | Rent-free months | Capital contribution | Basis | Similarity | Date | Zone A £psf | Notes`  \n"
+    "ROLE = SUBJECT or COMP. With a Gemini key, free-text evidence (emails, agent schedules) is also accepted."
+)
+
+
+def parse_comp_table(text: str, origin: str = "ai"):
+    subject, comps, errs = None, [], []
+    for n, line in enumerate(text.splitlines(), 1):
+        if "|" not in line or line.strip().startswith("#"):
+            continue
+        p = [x.strip() for x in line.split("|")]
+        role = p[0].upper()
+        if role not in ("SUBJECT", "COMP"):
+            continue
+        if len(p) < 11:
+            errs.append(f"Line {n}: expected at least 11 columns, found {len(p)}.")
+            continue
+        p += [""] * (13 - len(p))
+        if role == "SUBJECT":
+            subject = blank_subject(ref=p[1] or "S1", description=p[2], area_sqft=_num(p[3]), notes=p[12])
+            continue
+        comps.append(blank_comp(origin=origin, ref=p[1], description=p[2], area_sqft=_num(p[3]), headline_rent_pa=_num(p[4]),
+                                term_years=_num(p[5]), rent_free_months=_num(p[6]), capital_contribution=_num(p[7]),
+                                basis=normalise_basis(p[8]), similarity=normalise_similarity(p[9]), date=to_date(p[10]),
+                                zone_a_psf=_num(p[11]), notes=p[12]))
+    return subject, comps, errs
+
+
+SAMPLE_COMPS = {
+    "Select a sample NI comparable pack...": ("", "Retail"),
+    "Pack 1: Belfast / Lisburn Retail (Lisburn Road ITZA)": (
+        """# ROLE | Ref | Description | Sq ft | Headline rent pa | Term yrs | Rent-free months | Capital contribution | Basis | Similarity | Date | Zone A £psf | Notes
+SUBJECT | S1 | Ground floor retail, Lisburn Road Belfast, 22 ft frontage | 1,650 | 0 | 0 | 0 | 0 | n/a | Direct | Nov 2026 | 0 | Subject unit, A1 retail, 1,650 sq ft ITZA basis
+COMP | C1 | Adjacent unit Lisburn Road Belfast, cafe use | 1,400 | 38,500 | 10 | 3 | 0 | Completed letting | Direct | Oct 2026 | 62 | Turnover-linked top-up of 7% above base; tenant fit-out contribution nil
+COMP | C2 | High street unit, Bow Street Lisburn | 1,800 | 32,400 | 5 | 0 | 0 | Completed letting | Adjacent | Jun 2026 | 45 | Secondary pitch to subject; service charge nil
+COMP | C3 | Belfast city centre prime pitch, Royal Avenue | 2,200 | 88,000 | 10 | 6 | 20,000 | Completed letting | Adjacent | Jan 2026 | 100 | Prime core pitch, much higher footfall than subject
+COMP | C4 | Retail park unit, Lisburn (overall rate) | 10,000 | 125,000 | 15 | 12 | 0 | Completed letting | Adjacent | Mar 2026 | 0 | Overall £/sq ft basis; service charge £2.10 psf; turnover rent flag
+COMP | C5 | Lisburn Road vacant unit quoting | 1,500 | 45,000 | 10 | 0 | 0 | Asking / quoting | Direct | Nov 2026 | 68 | Quoting only; no tenant identified
+COMP | C6 | Belfast suburban retail background commentary | 0 | 0 | 0 | 0 | 0 | Market commentary | Adjacent | Q3 2026 | 0 | Agent research: suburban Zone A £55-£70 psf""",
+        "Retail",
+    ),
+    "Pack 2: Belfast Office (CBD Grade A vs suburban vs flex)": (
+        """# ROLE | Ref | Description | Sq ft | Headline rent pa | Term yrs | Rent-free months | Capital contribution | Basis | Similarity | Date | Zone A £psf | Notes
+SUBJECT | S1 | Grade A office, Linen Quarter Belfast (CBD) | 5,000 | 0 | 0 | 0 | 0 | n/a | Direct | Nov 2026 | 0 | EPC B; 6 car spaces available at separate licence
+COMP | C1 | Grade A office, Adelaide Street CBD | 4,200 | 99,750 | 5 | 6 | 0 | Completed letting | Direct | Sep 2026 | 0 | EPC B; 2 car spaces included in rent
+COMP | C2 | Grade A office, CBD larger floor | 9,800 | 215,600 | 10 | 12 | 40,000 | Completed letting | Direct | Jun 2026 | 0 | EPC B; heavy incentive package
+COMP | C3 | Suburban business park office, Belfast outskirts | 3,800 | 47,500 | 5 | 3 | 0 | Completed letting | Adjacent | Mar 2026 | 0 | EPC D; free parking 1:250 sq ft
+COMP | C4 | Grade A office CBD asking | 5,500 | 143,000 | 5 | 0 | 0 | Asking / quoting | Direct | Nov 2026 | 0 | Quoting only; EPC B; incentives usually negotiated
+COMP | C5 | Serviced flex office, strip-out liability | 3,000 | 66,000 | 2 | 0 | 0 | Completed letting | Adjacent | Aug 2025 | 0 | EPC E; flex operator; strip-out on exit
+COMP | C6 | Belfast CBD prime background commentary | 0 | 0 | 0 | 0 | 0 | Market commentary | Adjacent | Q3 2026 | 0 | Agent research: prime headline quoting £25-£27 psf""",
+        "Office",
+    ),
+    "Pack 3: Mallusk / Newtownabbey Industrial & Logistics": (
+        """# ROLE | Ref | Description | Sq ft | Headline rent pa | Term yrs | Rent-free months | Capital contribution | Basis | Similarity | Date | Zone A £psf | Notes
+SUBJECT | S1 | Detached warehouse, Mallusk Belfast, 8 m eaves | 25,000 | 0 | 0 | 0 | 0 | n/a | Direct | Nov 2026 | 0 | 8 m eaves; 6 dock level doors; yard c. 40% of site
+COMP | C1 | Warehouse Mallusk, 8 m eaves | 22,000 | 143,000 | 10 | 3 | 0 | Completed letting | Direct | Sep 2026 | 0 | 8 m eaves; 5 dock doors; good yard
+COMP | C2 | Distribution unit Newtownabbey | 40,000 | 260,000 | 15 | 6 | 0 | Completed letting | Direct | Jun 2026 | 0 | 9 m eaves; 10 dock doors; larger quantum
+COMP | C3 | Industrial unit Duncrue Belfast Harbour | 15,000 | 108,750 | 10 | 0 | 0 | Completed letting | Adjacent | Feb 2026 | 0 | 6 m eaves; tight yard; port-adjacent
+COMP | C4 | Distribution unit Craigavon | 60,000 | 330,000 | 10 | 9 | 0 | Completed letting | Adjacent | Apr 2025 | 0 | 10 m eaves; outer location; historic deal
+COMP | C5 | Warehouse Mallusk quoting | 20,000 | 170,000 | 10 | 0 | 0 | Asking / quoting | Direct | Nov 2026 | 0 | 8 m eaves; quoting only""",
+        "Specialist & Industrial",
+    ),
+}
+
+
+def load_sample(name: str):
+    text, cls = SAMPLE_COMPS[name]
+    subject, comps, _ = parse_comp_table(text, origin="sample")
+    for c in comps:
+        c["source"] = "Sample pack (synthetic)"
+    return subject, comps, cls
+
+
+# ---------------------------------------------------------------- Category B scout
+SCOUT_CLASSES = ["Retail", "Office", "Industrial / Warehouse", "Residential / Land", "Specialist / Leisure"]
+DEAL_TYPES = ["To Let (Quoting Rents)", "Investment / For Sale"]
+SCOUT_TO_CLASS = {
+    "Retail": "Retail", "Office": "Office", "Industrial / Warehouse": "Specialist & Industrial",
+    "Residential / Land": "Residential & Development Land", "Specialist / Leisure": "Specialist & Industrial",
+}
+SCOUT_BANNER = (
+    "**RICS governance:** public listings are **Category B (quoting / asking) evidence**. They are not achieved rents. "
+    "Verify against completed deals (Category A) and confidential incentives (rent-free, capital contributions, breaks) before relying on them."
+)
+SCOUT_SYSTEM = """
+You are a Northern Ireland commercial property market researcher supporting a RICS Registered Valuer.
+Use Google Search to find CURRENT public listings in Northern Ireland that match the request. Preferred sources include
+PropertyPal Commercial, LoopNet UK, McConnell, CBRE NI, Savills NI, Osborne King, Lisney and BRG Gibson Auctions.
+RULES:
+1. Return 3 to 5 comparables that you actually found. NEVER invent listings, figures or sources. Write n/a for any value the listing does not state.
+2. Output ONLY a Markdown table with exactly these 8 columns, in this order, then nothing else except up to two short lines starting with "Note:":
+| Property | Location | Floor area (sq ft) | Quoting rent pa (£) | Asking price (£) | £/sq ft | Spec notes | Source |
+3. Use plain numbers in the numeric columns (e.g. 49500, not "£49.5k"). If only £/sq ft is quoted, multiply by the area for rent pa when the area is stated.
+4. For investment / for-sale searches, put the asking price in 'Asking price' and any stated passing rent in 'Quoting rent pa'.
+5. Source = the agent or site name (e.g. "PropertyPal", "McConnell"). These are quoting / asking figures only; do not describe them as achieved rents.
+6. Use Northern Ireland terminology (LPS, NAV, Business Tenancies (NI) Order 1996) where relevant.
+"""
+
+# Synthetic, clearly-labelled offline sample comps: (property, location, sq ft, rent pa, price, spec)
+SCOUT_FALLBACK = {
+    "Retail": [
+        ("Ground floor retail unit", "Lisburn Road, Belfast BT9", 1650, 49500, 650000, "Prime frontage; A1/A3 consent; fitted"),
+        ("High street shop", "Bow Street, Lisburn BT28", 1800, 32400, 420000, "Secondary pitch; basement storage"),
+        ("Retail unit with first floor", "Church Street, Ballymena BT43", 2200, 28600, 360000, "Corner unit; part vacant first floor"),
+        ("Retail park unit", "Sprucefield, Lisburn BT27", 10000, 125000, 1650000, "Overall basis; service charge £2.10 psf; turnover rent flag"),
+    ],
+    "Office": [
+        ("Grade A open-plan suite", "Linen Quarter, Belfast BT1", 4200, 99750, 1350000, "EPC B; 2 car spaces; raised floors"),
+        ("Second floor office suite", "Great Victoria Street, Belfast BT2", 3000, 51000, 680000, "Grade B; EPC C; lift; no parking"),
+        ("Business park office", "Dundonald, Belfast BT16", 3800, 47500, 640000, "Suburban business park; EPC D; free parking 1:250 sq ft"),
+        ("Refurbished office floor", "Lisburn BT28", 2500, 35000, 470000, "EPC C; 10 car spaces; Cat A fit-out"),
+    ],
+    "Industrial / Warehouse": [
+        ("Detached warehouse", "Mallusk, Newtownabbey BT36", 22000, 143000, 2100000, "8 m eaves; 5 dock doors; secure yard"),
+        ("Distribution unit", "Newtownabbey BT36", 40000, 260000, 3900000, "9 m eaves; 10 dock doors; larger quantum"),
+        ("Industrial unit", "Duncrue, Belfast BT3", 15000, 108750, 1500000, "6 m eaves; tight yard; port-adjacent"),
+        ("Trade counter unit", "Boucher Road, Belfast BT12", 5000, 40000, 560000, "5.5 m eaves; showroom frontage"),
+    ],
+    "Residential / Land": [
+        ("Block of 6 apartments (investment)", "Malone Road, Belfast BT9", 5400, 72000, 1050000, "Fully let; gross yield c. 6.9%; service charge leakage to check"),
+        ("HMO investment", "Stranmillis, Belfast BT9", 3200, 48000, 690000, "Student let; 8 rooms; HMO licensing to confirm"),
+        ("Residential development site", "Lisburn BT27", 0, 0, 1800000, "2.1 acres; outline planning for 28 units; NI Water capacity to confirm"),
+        ("Edge-of-settlement land", "Newtownabbey BT36", 0, 0, 950000, "4 acres; zoned housing; abnormal ground costs likely"),
+    ],
+    "Specialist / Leisure": [
+        ("Gym / leisure unit", "Boucher Road, Belfast BT12", 12000, 96000, 1300000, "Former fitness operator; high ceiling; FMOP needed"),
+        ("Day nursery premises", "Lisburn BT28", 4500, 54000, 720000, "Purpose-built; registered childcare use; trading-based value"),
+        ("Hotel (30 bedrooms)", "Antrim BT41", 0, 0, 2400000, "Trading hotel; accounts needed; profits method"),
+        ("Car wash / forecourt site", "Newtownards BT23", 0, 0, 850000, "Trading site; FMOP; licence to confirm"),
+    ],
+}
+
+
+def scout_fallback(p: dict):
+    rows = []
+    for prop, loc, area, rent, price, spec in SCOUT_FALLBACK[p["cls"]]:
+        sale = p["deal"] == DEAL_TYPES[1]
+        rows.append(dict(property=prop, location=loc, area=float(area), rent=float(rent),
+                         price=float(price) if sale else 0.0, psf=(rent / area if area and rent else 0.0),
+                         spec=spec, source="Offline sample (SYNTHETIC — not a live listing)"))
+    return rows
+
+
+def parse_scout_table(text: str):
+    rows = []
+    for line in text.splitlines():
+        line = line.strip()
+        if not line.startswith("|"):
+            continue
+        cells = [c.strip() for c in line.strip("|").split("|")]
+        if len(cells) < 8 or cells[0].lower().startswith("property") or set(cells[0]) <= set("-: "):
+            continue
+        area, rent, price = _num(cells[2]), _num(cells[3]), _num(cells[4])
+        psf = _num(cells[5]) or (rent / area if area and rent else 0.0)
+        if not rent and psf and area:
+            rent = psf * area
+        rows.append(dict(property=cells[0], location=cells[1], area=area, rent=rent, price=price, psf=psf,
+                         spec=cells[6], source=cells[7]))
+    return rows
+
+
+def rows_from_scout(rows, today: date | None = None):
+    today = today or date.today()
+    out = []
+    for r in rows:
+        notes = [r["spec"]]
+        if r["price"]:
+            notes.append(f"Asking price £{r['price']:,.0f}" + (f" (£{r['price'] / r['area']:,.0f}/sq ft)" if r["area"] else ""))
+        out.append(blank_comp(origin="scout", description=f"{r['property']}, {r['location']}", area_sqft=r["area"],
+                              headline_rent_pa=r["rent"], basis="Asking / quoting", similarity="Direct",
+                              date=today.replace(day=1), source=r["source"], notes=" · ".join(x for x in notes if x)))
+    return out
+
+
+def subject_from_scout(p: dict) -> dict:
+    nums = [float(n.replace(",", "")) for n in re.findall(r"\d[\d,]*", p.get("size") or "")]
+    area = sum(nums[:2]) / len(nums[:2]) if nums else 0.0
+    return blank_subject(description=f"{p['cls']} subject, {p['loc']}", area_sqft=area,
+                         notes="From scout search — edit size, spec, EPC / eaves")
+
+
+# ---------------------------------------------------------------- deal-log import
+IMPORT_TARGETS = {  # key: (label, synonyms on normalised headers, required?)
+    "description": ("Address / property", ["address", "property", "property address", "premises", "location", "description", "subject property", "street"], True),
+    "town": ("Town / city", ["town", "city", "locality", "postcode", "post town"], False),
+    "submarket": ("Sub-market", ["sub market", "submarket", "market", "district", "scheme", "estate"], False),
+    "use": ("Use / type", ["use", "use class", "type", "property type", "sector", "asset class"], False),
+    "tenant": ("Tenant / occupier", ["tenant", "occupier", "lessee", "client", "occupier name"], False),
+    "area_sqft": ("Area (sq ft)", ["area", "size", "sq ft", "sqft", "nia", "gia", "floor area", "size sq ft", "area sq ft", "nia gia sq ft"], True),
+    "headline_rent_pa": ("Headline rent £ pa", ["rent", "headline rent", "rent pa", "annual rent", "rent per annum", "passing rent", "rent £ pa", "agreed rent", "quoting rent"], True),
+    "term_years": ("Term (years)", ["term", "lease term", "term years", "lease length", "length", "lease length yrs", "years"], False),
+    "break_years": ("First break (year)", ["break", "break option", "tenant break", "first break", "break year", "break yr"], False),
+    "rent_free_months": ("Rent-free (months)", ["rent free", "rent free months", "rf", "rent free period", "free months", "incentive months"], False),
+    "capital_contribution": ("Capital contribution £", ["capital contribution", "contribution", "landlord contribution", "fit out contribution", "cap con", "capital"], False),
+    "basis": ("Deal status / basis", ["status", "deal status", "basis", "deal type", "stage", "evidence type"], False),
+    "similarity": ("Similarity", ["similarity", "comparability", "direct indirect", "relevance"], False),
+    "date": ("Date", ["date", "completion date", "deal date", "lease start", "date of letting", "quote date", "completion quote date", "transaction date"], False),
+    "zone_a_psf": ("Zone A £/sq ft", ["zone a", "zone a psf", "za", "itza rate", "zone a rate", "zone a £ sq ft"], False),
+    "epc": ("EPC", ["epc", "epc rating", "energy rating"], False),
+    "eaves": ("Eaves (m)", ["eaves", "eaves height", "eaves m", "clear height"], False),
+    "source": ("Source / agent", ["source", "agent", "agency", "instructing agent", "surveyor", "letting agent"], False),
+    "confidential": ("Confidential?", ["confidential", "private", "conf", "restricted"], False),
+    "notes": ("Notes", ["notes", "comments", "comment", "remarks", "spec", "specification", "details"], False),
+}
+
+
+def norm_header(h) -> str:
+    h = str(h or "").lower().replace("£", " ").replace("/", " ").replace("_", " ")
+    h = re.sub(r"\(.*?\)", lambda m: " " + m.group(0)[1:-1] + " ", h)
+    h = re.sub(r"[^a-z0-9 ]+", " ", h)
+    return re.sub(r"\s+", " ", h).strip()
+
+
+def auto_map(columns) -> dict:
+    """Best-effort header matching: exact synonym, then synonym contained in header. Each column used once."""
+    cols = list(columns)
+    normed = {c: norm_header(c) for c in cols}
+    mapping, used = {}, set()
+    for exact in (True, False):
+        for key, (_, syns, _) in IMPORT_TARGETS.items():
+            if mapping.get(key):
+                continue
+            best, best_len = None, 0
+            for c in cols:
+                if c in used:
+                    continue
+                n = normed[c]
+                for s in syns:
+                    hit = (n == s) if exact else (re.search(rf"\b{re.escape(s)}\b", n) is not None)
+                    if hit and len(s) > best_len:
+                        best, best_len = c, len(s)
+            if best is not None:
+                mapping[key] = best
+                used.add(best)
+    return {k: mapping.get(k) for k in IMPORT_TARGETS}
+
+
+def read_upload(name: str, data: bytes) -> pd.DataFrame:
+    if name.lower().endswith(".csv"):
+        df = pd.read_csv(io.BytesIO(data))
+    else:
+        xl = pd.ExcelFile(io.BytesIO(data))
+        # use the first sheet that looks like data (most columns), skipping README-style sheets
+        sheets = [s for s in xl.sheet_names if not re.search(r"read ?me|notes|about", s, re.I)] or xl.sheet_names
+        df = max((xl.parse(s) for s in sheets), key=lambda d: d.shape[1])
+    df = df.dropna(how="all")
+    df.columns = [str(c).strip() for c in df.columns]
+    return df
+
+
+def apply_mapping(df: pd.DataFrame, mapping: dict, today: date | None = None):
+    """Convert an uploaded deal log into comp rows. Returns (rows, warnings)."""
+    warns = []
+    missing = [IMPORT_TARGETS[k][0] for k, (_, _, req) in IMPORT_TARGETS.items() if req and not mapping.get(k)]
+    if missing:
+        return [], [f"Map these required columns first: {', '.join(missing)}."]
+    get = lambda r, k: r.get(mapping[k]) if mapping.get(k) else None
+    rows = []
+    for r in df.to_dict("records"):
+        addr = str(get(r, "description") or "").strip()
+        if not addr or addr.lower() == "nan":
+            continue
+        town = str(get(r, "town") or "").strip()
+        use = str(get(r, "use") or "").strip()
+        desc = addr + (f", {town}" if town and town.lower() != "nan" and town.lower() not in addr.lower() else "")
+        if use and use.lower() != "nan":
+            desc = f"{use} — {desc}"
+        notes = [str(get(r, "notes") or "").strip()]
+        sub = str(get(r, "submarket") or "").strip()
+        if sub and sub.lower() != "nan":
+            notes.append(f"Sub-market: {sub}")
+        epc = str(get(r, "epc") or "").strip()
+        if epc and epc.lower() != "nan":
+            notes.append(f"EPC {epc}")
+        eav = _num(get(r, "eaves"))
+        if eav:
+            notes.append(f"{eav:g} m eaves")
+        rows.append(blank_comp(
+            origin="import", description=desc, tenant=str(get(r, "tenant") or "").replace("nan", "").strip(),
+            area_sqft=_num(get(r, "area_sqft")), headline_rent_pa=_num(get(r, "headline_rent_pa")),
+            term_years=_num(get(r, "term_years")), break_years=_num(get(r, "break_years")),
+            rent_free_months=_num(get(r, "rent_free_months")), capital_contribution=_num(get(r, "capital_contribution")),
+            basis=normalise_basis(get(r, "basis")),
+            similarity=normalise_similarity(get(r, "similarity")) if mapping.get("similarity") else "Direct",
+            date=to_date(get(r, "date")), zone_a_psf=_num(get(r, "zone_a_psf")),
+            source=str(get(r, "source") or "").replace("nan", "").strip() or "Internal deal log",
+            confidential=to_bool(get(r, "confidential")),
+            notes="; ".join(x for x in notes if x and x.lower() != "nan")))
+    if not mapping.get("similarity"):
+        warns.append("No similarity column mapped — every imported deal is set to 'Direct'. Review against the subject.")
+    if not mapping.get("date"):
+        warns.append("No date column mapped — deals cannot be time-adjusted or aged; add dates in the grid.")
+    if not rows:
+        warns.append("No rows with an address were found.")
+    return rows, warns
+
+
+# ---------------------------------------------------------------- anonymisation for exports
+def anonymise_text(desc: str) -> str:
+    s = str(desc or "")
+    s = re.sub(r"\b(?:unit|suite|block|plot|apartment|apt)\s*[\w\-/]+\s*,?\s*", "", s, flags=re.I)
+    s = re.sub(r"\b(?:part\s+)?(?:ground|basement|lower ground|upper ground|upper|lower|first|second|third|fourth|fifth|\d+(?:st|nd|rd|th))\s+floors?\b\s*,?\s*(?:(?:and|&)\s*)?", "", s, flags=re.I)
+    s = re.sub(r"(?<![A-Z])\b\d+[A-Za-z]?(?:\s*[-–]\s*\d+[A-Za-z]?)?\b\s*,?\s*(?=[A-Z])", "", s)
+    s = re.sub(r"\b(BT\d{1,2})\s*\d[A-Z]{2}\b", r"\1", s)  # keep postcode district only
+    s = re.sub(r"\s{2,}", " ", s).strip(" ,—-")
+    return s or "Location withheld"
+
+
+def anonymise_comp(c: dict) -> dict:
+    c = dict(c)
+    c["description"] = anonymise_text(c.get("description"))
+    c["tenant"] = ""
+    c["notes"] = "Confidential — details withheld"
+    c["source"] = "Confidential deal"
+    return c
+
+
+# ---------------------------------------------------------------- job save / load
+JOB_APP = "comparable-evidence-workspace"
+JOB_VERSION = 1
+
+
+def _jsonable(v):
+    if isinstance(v, (date, datetime)):
+        return v.isoformat()[:10]
+    if isinstance(v, float) and v != v:
+        return None
+    return v
+
+
+def job_to_json(subject: dict, comps: list[dict], adjustments: dict, asset_class: str,
+                adopted_override, settings: dict) -> str:
+    payload = dict(app=JOB_APP, version=JOB_VERSION, saved=datetime.now().isoformat(timespec="seconds"),
+                   asset_class=asset_class, subject={k: _jsonable(subject.get(k)) for k in SUBJECT_KEYS},
+                   comps=[{k: _jsonable(c.get(k)) for k in COMP_KEYS} for c in comps],
+                   adjustments={ref: {k: _jsonable(v) for k, v in a.items()} for ref, a in (adjustments or {}).items()},
+                   adopted_override=adopted_override, settings=settings or {})
+    return json.dumps(payload, indent=2)
+
+
+def job_from_json(text) -> dict:
+    data = json.loads(text)
+    if not isinstance(data, dict) or data.get("app") != JOB_APP:
+        raise ValueError("This file is not a saved Comparable Evidence job.")
+    if int(data.get("version", 0)) > JOB_VERSION:
+        raise ValueError("This job was saved by a newer version of the app.")
+    if data.get("asset_class") not in ASSET_CLASSES:
+        raise ValueError("Unknown asset class in job file.")
+    subject = blank_subject(**(data.get("subject") or {}))
+    comps = [blank_comp(**{k: v for k, v in (c or {}).items()}) for c in data.get("comps") or []]
+    for c in comps:
+        c["date"] = to_date(c["date"])
+        c["confidential"] = to_bool(c["confidential"])
+        for k in NUM_KEYS:
+            c[k] = fnum(c[k])
+    adjustments = {}
+    for ref, a in (data.get("adjustments") or {}).items():
+        adjustments[ref] = {k: (fnum(a.get(k)) if k in ADJ_KEYS + ["weight"] else a.get(k)) for k in a}
+    return dict(asset_class=data["asset_class"], subject=subject, comps=comps, adjustments=adjustments,
+                adopted_override=data.get("adopted_override"), settings=data.get("settings") or {})
