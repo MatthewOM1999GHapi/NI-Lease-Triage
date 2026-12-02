@@ -8,7 +8,7 @@ import pandas as pd
 import streamlit as st
 
 from valuer import calcs, evidence as ev, exports as ex
-from valuer.ai import AIError, classify_error, friendly_error, with_model_fallback  # noqa: F401
+from valuer.ai import AIError, with_model_fallback
 from valuer.calcs import fnum
 
 st.set_page_config(page_title="Comparable Evidence Workspace", page_icon="🏢", layout="wide")
@@ -36,7 +36,7 @@ CSS = """
 html,body,[class*="css"],.stApp,.stMarkdown,button,input,textarea,select{font-family:'Inter',system-ui,-apple-system,'Segoe UI',sans-serif}
 .stApp{background:var(--bg)}
 .block-container{padding-top:3.2rem;padding-bottom:3rem;max-width:1440px}
-h1,h2,h3,h4,h5,.hero h1,.sec .tt,.kpi .v,.sb-name,.colh{font-family:'Montserrat','Inter',sans-serif!important}
+h1,h2,h3,h4,h5,.hero h1,.sec .tt,.kpi .v,.sb-name{font-family:'Montserrat','Inter',sans-serif!important}
 h1,h2,h3,h4,h5{color:var(--ink);letter-spacing:-.01em}
 
 /* ---------- sidebar (navy shell) ---------- */
@@ -97,7 +97,6 @@ header[data-testid="stHeader"]{background:transparent}
 .kpi .v{font-size:1.5rem;font-weight:800;line-height:1.25;color:var(--ink);margin-top:.25rem}
 .kpi .s{font-size:.76rem;color:var(--muted);margin-top:.1rem}
 .kpi.accent{border-top:3px solid var(--accent)}
-.ref.s{background:var(--accent)!important}
 .kpi .ic{width:26px;height:26px;border-radius:8px;display:grid;place-items:center;background:rgba(226,0,26,.07);font-size:.85rem}
 .panel{background:var(--card);border:1px solid var(--line);border-radius:var(--radius);padding:1rem 1.15rem;box-shadow:var(--shadow);margin-bottom:.8rem;color:var(--ink)}
 .panel .ph{margin:0 0 .45rem;font-weight:800;font-size:.78rem;text-transform:uppercase;letter-spacing:.08em;color:var(--muted)}

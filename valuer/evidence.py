@@ -13,7 +13,7 @@ from typing import Literal
 import pandas as pd
 from pydantic import BaseModel, Field
 
-from .calcs import ADJ_KEYS, BASES, SIMILARITY, fnum, to_date
+from .calcs import ADJ_KEYS, fnum, to_date
 
 ASSET_CLASSES = ["Retail", "Office", "Residential & Development Land", "Specialist & Industrial"]
 ORIGINS = {"manual": "Manual", "scout": "Scout", "import": "Import", "ai": "AI paste", "sample": "Sample pack", "job": "Saved job"}
