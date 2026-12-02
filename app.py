@@ -2,12 +2,14 @@ import html as _html
 import json
 import os
 import re
-import statistics
 from datetime import datetime
-from typing import Literal
 
+import pandas as pd
 import streamlit as st
-from pydantic import BaseModel, Field
+
+from valuer import calcs, evidence as ev, exports as ex
+from valuer.ai import AIError, classify_error, friendly_error, with_model_fallback  # noqa: F401
+from valuer.calcs import fnum
 
 st.set_page_config(page_title="Comparable Evidence Workspace", page_icon="🏢", layout="wide")
 
@@ -43,6 +45,8 @@ section[data-testid="stSidebar"] *{color:#E8EEF7}
 section[data-testid="stSidebar"] [data-testid="stCaptionContainer"] *{color:rgba(232,238,247,.62)!important}
 section[data-testid="stSidebar"] input{background:rgba(255,255,255,.08)!important;color:#fff!important;border-radius:10px}
 section[data-testid="stSidebar"] [data-testid="stTextInputRootElement"],section[data-testid="stSidebar"] [data-baseweb="input"]{background:rgba(255,255,255,.08)!important;border:1px solid rgba(255,255,255,.14)!important;border-radius:10px}
+section[data-testid="stSidebar"] [data-testid="stNumberInputContainer"],section[data-testid="stSidebar"] [data-testid="stNumberInputContainer"] div,section[data-testid="stSidebar"] [data-testid="stNumberInputContainer"] button{background:rgba(255,255,255,.08)!important;border-color:rgba(255,255,255,.14)!important;color:#fff!important}
+.muted{color:var(--muted)}
 section[data-testid="stSidebar"] [data-testid="stAlert"]{background:rgba(255,255,255,.06)!important;border:1px solid rgba(255,255,255,.1);border-radius:12px}
 section[data-testid="stSidebar"] .stButton>button{background:rgba(255,255,255,.08);border:1px solid rgba(255,255,255,.18)}
 section[data-testid="stSidebar"] .stButton>button:hover{background:rgba(224,79,58,.25);border-color:var(--high)}
@@ -221,7 +225,7 @@ def gbp(x, dp=0):
 
 
 # =========================================================
-# GEMINI HELPER (model fallback chain, structured output)
+# GEMINI HELPER (model fallback chain with error classification)
 # =========================================================
 def _models():
     chain = []
@@ -237,26 +241,18 @@ def call_gemini(schema, system: str, prompt: str, api_key: str):
     from google.genai import types
 
     client = genai.Client(api_key=api_key)
-    last = None
-    for model in _models():
-        try:
-            r = client.models.generate_content(
-                model=model,
-                contents=prompt,
-                config=types.GenerateContentConfig(
-                    system_instruction=system,
-                    response_mime_type="application/json",
-                    response_schema=schema,
-                    temperature=0.1,
-                ),
-            )
-            if isinstance(getattr(r, "parsed", None), schema):
-                return r.parsed, model
-            raw = re.sub(r"^```(?:json)?|```$", "", (r.text or "").strip(), flags=re.M).strip()
-            return schema(**json.loads(raw)), model
-        except Exception as e:  # try next model
-            last = e
-    raise last
+
+    def one(model):
+        r = client.models.generate_content(
+            model=model, contents=prompt,
+            config=types.GenerateContentConfig(system_instruction=system, response_mime_type="application/json",
+                                               response_schema=schema, temperature=0.1))
+        if isinstance(getattr(r, "parsed", None), schema):
+            return r.parsed
+        raw = re.sub(r"^```(?:json)?|```$", "", (r.text or "").strip(), flags=re.M).strip()
+        return schema(**json.loads(raw))
+
+    return with_model_fallback(one, _models())
 
 
 # =========================================================
@@ -291,445 +287,12 @@ def redact_sensitive_entities(text: str):
 
 
 # =========================================================
-# COMPARABLE EVIDENCE & APPRAISAL PREP
+# CATEGORY B SCOUT (Gemini + Google Search grounding)
 # =========================================================
-ASSET_CLASSES = ["Retail", "Office", "Residential & Development Land", "Specialist & Industrial"]
-Basis = Literal["Completed letting", "Agreed terms / under offer", "Asking / quoting", "Market commentary"]
-Similarity = Literal["Direct", "Adjacent / indirect"]
-
-
-class Comp(BaseModel):
-    ref: str
-    description: str = Field(description="Location, type and specification")
-    area_sqft: float = Field(description="Area in sq ft; 0 if not stated")
-    headline_rent_pa: float = Field(description="Headline rent £ per annum; 0 if not stated")
-    term_years: float = Field(description="Term certain in years (to first break if earlier); 0 if not stated")
-    rent_free_months: float
-    capital_contribution: float = Field(description="Landlord capital contribution in £")
-    basis: Basis
-    similarity: Similarity
-    date: str = Field(description="Transaction / quoting date, e.g. 'Sep 2026'")
-    zone_a_psf: float = Field(description="Zone A £/sq ft if stated (retail), else 0")
-    notes: str
-    adjustment_hint: Literal["+", "-", "="] = Field(description="Location/specification adjustment of THIS comp to reflect the SUBJECT: + adjust up, - adjust down")
-    adjustment_reason: str
-
-
-class CompExtraction(BaseModel):
-    subject: Comp
-    comps: list[Comp]
-    market_flags: list[str]
-    verification_questions: list[str]
-
-
-CLASS_CHECKS = {
-    "Retail": [
-        "Confirm ITZA / Zone A measurement basis for the subject and every comp so Zone A £/sq ft is like-for-like.",
-        "Identify turnover-linked rents: adopt base rent only unless turnover is evidenced and the top-up is reliable.",
-        "Obtain current NAV and rate poundage from Land & Property Services (LPS) / the council and test occupancy cost and service charge affordability.",
-        "Confirm permitted use against the Planning (Use Classes) Order (Northern Ireland) 2015 and any user restrictions in the lease.",
-    ],
-    "Office": [
-        "Separate car parking from office rent (£ per space) so office-only £/sq ft is comparable.",
-        "Check EPC ratings and energy-efficiency requirements in Northern Ireland (these differ from England's MEES regime) and price refurbishment capex for E–G rated space.",
-        "For flex / serviced comps confirm strip-out, reinstatement and dilapidations liabilities.",
-        "Verify incentives (rent-free, capital contributions, breaks) directly with the agents or tenants.",
-    ],
-    "Residential & Development Land": [
-        "Investment units: reconcile gross to net yield (voids, management, repairs, insurance, service charge leakage).",
-        "Development land: prepare a residual appraisal (GDV, build cost, fees, finance, profit on GDV, abnormals) with sensitivities.",
-        "Check planning status and conditions via the Planning Portal NI / council, plus developer contributions.",
-        "Confirm NI Water capacity (e.g. Wastewater Impact Assessment), drainage/flood constraints and abnormal ground costs.",
-    ],
-    "Specialist & Industrial": [
-        "Compare eaves height, yard depth/ratio, loading doors, floor loading and power supply with each comp.",
-        "Leisure/specialist: obtain 3 years' accounts to establish Fair Maintainable Operating Profit (FMOP) before applying the profits method.",
-        "Test trading potential against alternative use value and confirm licensing and planning use class.",
-        "Check contamination, specialist plant and any special purchaser assumptions.",
-    ],
-}
-
-SAMPLE_COMPS = {
-    "Select a sample NI comparable pack...": ("", "Retail"),
-    "Pack 1: Belfast / Lisburn Retail (Lisburn Road ITZA)": (
-        """# ROLE | Ref | Description | Sq ft | Headline rent pa | Term yrs | Rent-free months | Capital contribution | Basis | Similarity | Date | Zone A £psf | Notes
-SUBJECT | S1 | Ground floor retail, Lisburn Road Belfast, 22 ft frontage | 1,650 | 0 | 0 | 0 | 0 | n/a | Direct | Nov 2026 | 0 | Subject unit, A1 retail, 1,650 sq ft ITZA basis
-COMP | C1 | Adjacent unit Lisburn Road Belfast, cafe use | 1,400 | 38,500 | 10 | 3 | 0 | Completed letting | Direct | Oct 2026 | 62 | Turnover-linked top-up of 7% above base; tenant fit-out contribution nil
-COMP | C2 | High street unit, Bow Street Lisburn | 1,800 | 32,400 | 5 | 0 | 0 | Completed letting | Adjacent | Jun 2026 | 45 | Secondary pitch to subject; service charge nil
-COMP | C3 | Belfast city centre prime pitch, Royal Avenue | 2,200 | 88,000 | 10 | 6 | 20,000 | Completed letting | Adjacent | Jan 2026 | 100 | Prime core pitch, much higher footfall than subject
-COMP | C4 | Retail park unit, Lisburn (overall rate) | 10,000 | 125,000 | 15 | 12 | 0 | Completed letting | Adjacent | Mar 2026 | 0 | Overall £/sq ft basis; service charge £2.10 psf; turnover rent flag
-COMP | C5 | Lisburn Road vacant unit quoting | 1,500 | 45,000 | 10 | 0 | 0 | Asking / quoting | Direct | Nov 2026 | 68 | Quoting only; no tenant identified
-COMP | C6 | Belfast suburban retail background commentary | 0 | 0 | 0 | 0 | 0 | Market commentary | Adjacent | Q3 2026 | 0 | Agent research: suburban Zone A £55-£70 psf""",
-        "Retail",
-    ),
-    "Pack 2: Belfast Office (CBD Grade A vs suburban vs flex)": (
-        """# ROLE | Ref | Description | Sq ft | Headline rent pa | Term yrs | Rent-free months | Capital contribution | Basis | Similarity | Date | Zone A £psf | Notes
-SUBJECT | S1 | Grade A office, Linen Quarter Belfast (CBD) | 5,000 | 0 | 0 | 0 | 0 | n/a | Direct | Nov 2026 | 0 | EPC B; 6 car spaces available at separate licence
-COMP | C1 | Grade A office, Adelaide Street CBD | 4,200 | 99,750 | 5 | 6 | 0 | Completed letting | Direct | Sep 2026 | 0 | EPC B; 2 car spaces included in rent
-COMP | C2 | Grade A office, CBD larger floor | 9,800 | 215,600 | 10 | 12 | 40,000 | Completed letting | Direct | Jun 2026 | 0 | EPC B; heavy incentive package
-COMP | C3 | Suburban business park office, Belfast outskirts | 3,800 | 47,500 | 5 | 3 | 0 | Completed letting | Adjacent | Mar 2026 | 0 | EPC D; free parking 1:250 sq ft
-COMP | C4 | Grade A office CBD asking | 5,500 | 143,000 | 5 | 0 | 0 | Asking / quoting | Direct | Nov 2026 | 0 | Quoting only; EPC B; incentives usually negotiated
-COMP | C5 | Serviced flex office, strip-out liability | 3,000 | 66,000 | 2 | 0 | 0 | Completed letting | Adjacent | Aug 2025 | 0 | EPC E; flex operator; strip-out on exit
-COMP | C6 | Belfast CBD prime background commentary | 0 | 0 | 0 | 0 | 0 | Market commentary | Adjacent | Q3 2026 | 0 | Agent research: prime headline quoting £25-£27 psf""",
-        "Office",
-    ),
-    "Pack 3: Mallusk / Newtownabbey Industrial & Logistics": (
-        """# ROLE | Ref | Description | Sq ft | Headline rent pa | Term yrs | Rent-free months | Capital contribution | Basis | Similarity | Date | Zone A £psf | Notes
-SUBJECT | S1 | Detached warehouse, Mallusk Belfast, 8 m eaves | 25,000 | 0 | 0 | 0 | 0 | n/a | Direct | Nov 2026 | 0 | 8 m eaves; 6 dock level doors; yard c. 40% of site
-COMP | C1 | Warehouse Mallusk, 8 m eaves | 22,000 | 143,000 | 10 | 3 | 0 | Completed letting | Direct | Sep 2026 | 0 | 8 m eaves; 5 dock doors; good yard
-COMP | C2 | Distribution unit Newtownabbey | 40,000 | 260,000 | 15 | 6 | 0 | Completed letting | Direct | Jun 2026 | 0 | 9 m eaves; 10 dock doors; larger quantum
-COMP | C3 | Industrial unit Duncrue Belfast Harbour | 15,000 | 108,750 | 10 | 0 | 0 | Completed letting | Adjacent | Feb 2026 | 0 | 6 m eaves; tight yard; port-adjacent
-COMP | C4 | Distribution unit Craigavon | 60,000 | 330,000 | 10 | 9 | 0 | Completed letting | Adjacent | Apr 2025 | 0 | 10 m eaves; outer location; historic deal
-COMP | C5 | Warehouse Mallusk quoting | 20,000 | 170,000 | 10 | 0 | 0 | Asking / quoting | Direct | Nov 2026 | 0 | 8 m eaves; quoting only""",
-        "Specialist & Industrial",
-    ),
-}
-COMP_FORMAT_HELP = (
-    "**Offline format (one line each, `|` separated):**  \n"
-    "`ROLE | Ref | Description | Sq ft | Headline rent pa | Term yrs | Rent-free months | Capital contribution | Basis | Similarity | Date | Zone A £psf | Notes`  \n"
-    "ROLE = SUBJECT or COMP. Basis = Completed letting / Agreed terms / Asking / Market commentary. Similarity = Direct or Adjacent. "
-    "With a Gemini key, free-text evidence (emails, agent schedules) is also accepted."
-)
-
-
-# ---- deterministic calculators -------------------------------------------------
-def net_effective_pa(rent: float, term: float, rf_months: float, cap: float) -> float:
-    if term <= 0:
-        return rent
-    free_years = min(rf_months / 12, term)
-    return (rent * (term - free_years) - cap) / term
-
-
-def months_ago(date_str: str):
-    s = date_str.strip()
-    for fmt in ("%b %Y", "%B %Y", "%d %B %Y", "%d %b %Y", "%Y"):
-        try:
-            d = datetime.strptime(s, fmt)
-            now = datetime.now()
-            return (now.year - d.year) * 12 + now.month - d.month
-        except ValueError:
-            continue
-    m = re.match(r"Q([1-4])\s*(\d{4})", s, re.I)
-    if m:
-        return (datetime.now().year - int(m.group(2))) * 12 + datetime.now().month - int(m.group(1)) * 3
-    return None
-
-
-def rics_category(c: Comp):
-    """Deterministic RICS comparable hierarchy tagging."""
-    if c.basis == "Market commentary" or c.area_sqft <= 0 or c.headline_rent_pa <= 0:
-        return "C", "Background market data (no transaction detail)"
-    if c.basis == "Asking / quoting":
-        return "B", "Asking/quoting evidence — not an achieved rent"
-    if c.basis == "Agreed terms / under offer":
-        return "B", "Agreed terms not yet completed"
-    age = months_ago(c.date)
-    if age is not None and age > 12:
-        return "B", f"Historic deal ({age} months old) — needs time adjustment"
-    if c.similarity != "Direct":
-        return "B", "Completed but adjacent/indirect — needs adjustment"
-    return "A", "Direct completed transaction"
-
-
-def _epc(text: str):
-    m = re.search(r"epc\s*(?:rating\s*)?([a-g])\b", text, re.I)
-    return ord(m.group(1).upper()) if m else None
-
-
-def _eaves(text: str):
-    m = re.search(r"(\d+(?:\.\d+)?)\s*m\s*eaves|eaves[^0-9]{0,12}(\d+(?:\.\d+)?)\s*m", text, re.I)
-    return float(m.group(1) or m.group(2)) if m else None
-
-
-def infer_hint(subject: Comp, c: Comp):
-    """Offline heuristic for location/spec adjustment direction (surveyor must confirm)."""
-    s, t = f"{subject.description} {subject.notes}".lower(), f"{c.description} {c.notes}".lower()
-    ups = downs = 0
-    why = []
-    weak = ("suburban", "business park", "flex", "serviced", "secondary")
-    if "grade a" in s and "grade a" not in t:
-        ups += 1; why.append("comp lower specification than the Grade A subject")
-    if "grade a" in t and "grade a" not in s:
-        downs += 1; why.append("comp higher specification than subject")
-    if any(w in t for w in weak) and not any(w in s for w in weak):
-        ups += 1; why.append("secondary/suburban/flex comp vs stronger subject")
-    es, et = _epc(s), _epc(t)
-    if es and et and et != es:
-        if et > es: ups += 1; why.append("comp has weaker EPC")
-        else: downs += 1; why.append("comp has stronger EPC")
-    vs, vt = _eaves(s), _eaves(t)
-    if vs and vt and vs != vt:
-        if vt < vs: ups += 1; why.append(f"comp eaves {vt:g} m lower than subject {vs:g} m")
-        else: downs += 1; why.append(f"comp eaves {vt:g} m higher than subject {vs:g} m")
-    if "prime" in t and "prime" not in s:
-        downs += 1; why.append("prime pitch/location superior to subject")
-    if "secondary pitch" in t:
-        ups += 1; why.append("weaker pitch than subject")
-    if "retail park" in t and "retail park" not in s:
-        why.append("overall £/sq ft retail park basis — not like-for-like with Zone A")
-    hint = "+" if ups > downs else "-" if downs > ups else "="
-    txt = "; ".join(why)
-    return hint, (txt[:1].upper() + txt[1:] if txt else "")
-
-
-def comp_adjustment(subject: Comp, c: Comp):
-    if rics_category(c)[0] == "C":
-        return "=", "Background data — not adjusted"
-    ups = downs = 0
-    why = []
-    if c.adjustment_hint == "+": ups += 1
-    if c.adjustment_hint == "-": downs += 1
-    if c.adjustment_reason:
-        why.append(c.adjustment_reason)
-    if subject.area_sqft > 0 and c.area_sqft > 0:
-        ratio = c.area_sqft / subject.area_sqft
-        if ratio > 1.5: ups += 1; why.append("comp materially larger (quantum discount)")
-        elif ratio < 0.67: downs += 1; why.append("comp materially smaller (small-unit premium)")
-    if c.basis == "Asking / quoting":
-        downs += 1; why.append("asking rent typically above achieved")
-    age = months_ago(c.date)
-    if c.basis == "Completed letting" and age is not None and age > 12:
-        why.append("date adjustment needed (±)")
-    d = "+" if ups > downs else "-" if downs > ups else "="
-    return d, "; ".join(w for w in why if w) or "No adjustment indicated — confirm location/spec on inspection"
-
-
-def comp_alerts(c: Comp, cls: str, ner: float):
-    t = f"{c.description} {c.notes}".lower()
-    a = []
-    if c.headline_rent_pa > 0 and ner < c.headline_rent_pa * 0.95:
-        a.append(f"Headline overstates net effective rent by {(1 - ner / c.headline_rent_pa) * 100:.0f}% — adopt net effective.")
-    if c.basis == "Asking / quoting":
-        a.append("Asking evidence only — do not treat as achieved rent.")
-    if cls == "Retail":
-        if "turnover" in t: a.append("Turnover rent element — adopt base rent only unless turnover is evidenced.")
-        if "service charge" in t and not re.search(r"service charge\s*(nil|£?0\b)", t): a.append("Service charge noted — test affordability against NAV rates and occupancy cost.")
-        if c.zone_a_psf == 0 and c.area_sqft > 0: a.append("Overall £/sq ft only (no Zone A) — not directly comparable with ITZA/Zone A evidence.")
-    if cls == "Office":
-        e = _epc(t)
-        if e and e >= ord("E"): a.append(f"EPC {chr(e)} — energy-efficiency / refurbishment capex obsolescence risk.")
-        if re.search(r"car space|parking|spaces", t) and "included" in t: a.append("Parking included in rent — separate office-only £/sq ft.")
-        if re.search(r"flex|serviced|strip-out", t): a.append("Flex/serviced — strip-out and reinstatement liabilities.")
-    if cls == "Specialist & Industrial":
-        ev = _eaves(t)
-        if ev and ev < 8: a.append(f"Eaves {ev:g} m below modern logistics norm — spec discount likely.")
-        if "yard" in t and re.search(r"tight|limited", t): a.append("Constrained yard — adjust for HGV circulation.")
-    return a
-
-
-def analyse_comps(ext: CompExtraction, cls: str):
-    rows = []
-    for c in ext.comps:
-        ner = net_effective_pa(c.headline_rent_pa, c.term_years, c.rent_free_months, c.capital_contribution)
-        cat, cat_why = rics_category(c)
-        adj, adj_why = comp_adjustment(ext.subject, c)
-        has = c.area_sqft > 0 and c.headline_rent_pa > 0
-        rows.append(dict(
-            comp=c, ner_pa=ner, headline_psf=c.headline_rent_pa / c.area_sqft if has else None,
-            ner_psf=ner / c.area_sqft if has else None, cat=cat, cat_why=cat_why, adj=adj, adj_why=adj_why,
-            alerts=comp_alerts(c, cls, ner)))
-    return rows
-
-
-def _num(s: str) -> float:
-    s = re.sub(r"[£,\s]|sq\s*ft|months?|years?|yrs?", "", s, flags=re.I)
-    m = re.search(r"-?\d+(?:\.\d+)?", s)
-    return float(m.group()) if m else 0.0
-
-
-def parse_comp_table(text: str):
-    subject, comps, errs = None, [], []
-    for n, line in enumerate(text.splitlines(), 1):
-        if "|" not in line or line.strip().startswith("#"):
-            continue
-        p = [x.strip() for x in line.split("|")]
-        role = p[0].upper()
-        if role not in ("SUBJECT", "COMP"):
-            continue
-        if len(p) < 11:
-            errs.append(f"Line {n}: expected at least 11 columns, found {len(p)}.")
-            continue
-        p += [""] * (13 - len(p))
-        b = p[8].lower()
-        basis = ("Completed letting" if re.search(r"complet|let", b) else "Agreed terms / under offer" if re.search(r"agreed|offer", b)
-                 else "Asking / quoting" if re.search(r"ask|quot", b) else "Market commentary" if re.search(r"comment|background|market", b) else "Completed letting")
-        if role == "SUBJECT":
-            basis = "Completed letting"
-        c = Comp(ref=p[1] or f"C{n}", description=p[2], area_sqft=_num(p[3]), headline_rent_pa=_num(p[4]), term_years=_num(p[5]),
-                 rent_free_months=_num(p[6]), capital_contribution=_num(p[7]), basis=basis,
-                 similarity="Direct" if re.search(r"direct", p[9], re.I) else "Adjacent / indirect", date=p[10],
-                 zone_a_psf=_num(p[11]), notes=p[12], adjustment_hint="=", adjustment_reason="")
-        if role == "SUBJECT":
-            subject = c
-        else:
-            comps.append(c)
-    if not comps:
-        return None, errs or ["No COMP lines found."]
-    if subject is None:
-        subject = Comp(ref="S1", description="Subject not specified", area_sqft=0, headline_rent_pa=0, term_years=0, rent_free_months=0,
-                       capital_contribution=0, basis="Completed letting", similarity="Direct", date="", zone_a_psf=0, notes="",
-                       adjustment_hint="=", adjustment_reason="")
-    for c in comps:
-        c.adjustment_hint, c.adjustment_reason = infer_hint(subject, c)
-    return CompExtraction(subject=subject, comps=comps, market_flags=[], verification_questions=[]), errs
-
-
-COMP_SYSTEM = """
-You are a Northern Ireland commercial property comparable-evidence analyst supporting a RICS Registered Valuer.
-Extract the subject asset and every comparable from the evidence text into the schema.
-RULES:
-1. NEVER invent figures. If a value is not stated use 0 (numbers) or "" (text).
-2. headline_rent_pa is total £ per annum (convert £ per sq ft x area only if both are stated). term_years is term certain, to the first break if earlier.
-3. basis: 'Completed letting' only for completed transactions; asking/quoting rents are 'Asking / quoting'; agreed but unsigned are 'Agreed terms / under offer'; agent commentary is 'Market commentary'.
-4. similarity: 'Direct' if same sub-market and use/specification; otherwise 'Adjacent / indirect'.
-5. adjustment_hint: judge only location/specification differences of each comp relative to the SUBJECT ('+' adjust comp rent up, '-' down, '=' none) and explain briefly in adjustment_reason. Do not adjust for size, date or incentives (computed separately).
-6. market_flags: 3-6 short risk flags specific to the asset class (e.g. Retail: ITZA/Zone A vs overall rate, turnover rents, LPS NAV rates and service charge affordability; Office: Grade A vs suburban vs flex, car parking separation, EPC/capex obsolescence; Residential & Development: gross-to-net yield leakage, residual/GDV, planning, NI Water constraints; Specialist & Industrial: eaves height, yard ratio, loading doors, FMOP profits method).
-7. verification_questions: 3-5 specific checks for the Registered Valuer. Use Northern Ireland context (LPS, Business Tenancies (NI) Order 1996, NI Planning), not England-only rules.
-8. Redacted placeholders such as [ENTITY_1] are intentional.
-"""
-
-
-# ---- rendering helpers ----------------------------------------------------------
-ADJ_PILL = {"+": ("adj-up", "▲ Adjust up"), "-": ("adj-down", "▼ Adjust down"), "=": ("adj-eq", "= Neutral")}
-
-
-def matrix_html(subject: Comp, rows) -> str:
-    head = ["Ref", "Location / type", "Size (sq ft)", "Headline £/sq ft", "Net eff. £/sq ft", "RICS cat.", "Adj.", "Reasoning"]
-    h = '<div class="wrap"><table class="mx"><thead><tr>' + "".join(f"<th>{x}</th>" for x in head) + "</tr></thead><tbody>"
-    h += (f'<tr class="subj"><td><span class="ref s">{esc(subject.ref)}</span></td><td>{esc(subject.description)}<br><small>Subject asset</small></td>'
-          f'<td class="num">{subject.area_sqft:,.0f}</td><td>—</td><td>—</td><td>—</td><td>—</td><td><small>Benchmark for adjustments</small></td></tr>')
-    for r in rows:
-        c = r["comp"]
-        cls, label = ADJ_PILL[r["adj"]]
-        hp = gbp(r["headline_psf"], 2) if r["headline_psf"] else "n/a"
-        np_ = gbp(r["ner_psf"], 2) if r["ner_psf"] else "n/a"
-        h += (f'<tr><td><span class="ref">{esc(c.ref)}</span></td><td>{esc(c.description)}<br><small>{esc(c.date)} · {esc(c.basis)}</small></td>'
-              f'<td class="num">{c.area_sqft:,.0f}</td><td class="num">{hp}</td><td class="num"><b>{np_}</b></td>'
-              f'<td><span class="pill cat-{r["cat"].lower()}">Cat {r["cat"]}</span></td>'
-              f'<td><span class="pill {cls}">{label}</span></td><td><small>{esc(r["adj_why"])}</small></td></tr>')
-    return h + "</tbody></table></div>"
-
-
-def scout_table_html(rows) -> str:
-    head = ["Property", "Location", "Area (sq ft)", "Quoting rent pa", "Asking price", "£/sq ft", "Spec notes", "Evidence", "Source"]
-    h = '<div class="wrap"><table class="mx"><thead><tr>' + "".join(f"<th>{x}</th>" for x in head) + "</tr></thead><tbody>"
-    for i, r in enumerate(rows, 1):
-        area = f"{r['area']:,.0f}" if r["area"] else "n/a"
-        h += (f'<tr><td><div class="pc"><span class="ref">C{i}</span><b>{esc(r["property"])}</b></div></td><td>{esc(r["location"])}</td>'
-              f'<td class="num">{area}</td>'
-              f'<td class="num">{gbp(r["rent"]) if r["rent"] else "n/a"}</td><td class="num">{gbp(r["price"]) if r["price"] else "n/a"}</td>'
-              f'<td class="num"><b>{"£%.2f" % r["psf"] if r["psf"] else "n/a"}</b></td><td><small>{esc(r["spec"])}</small></td>'
-              f'<td><span class="pill cat-b">Cat B</span></td><td><small>{esc(r["source"])}</small></td></tr>')
-    return h + "</tbody></table></div>"
-
-
-def evidence_range(rows):
-    for cats in (("A",), ("B",)):
-        v = [r["ner_psf"] for r in rows if r["cat"] in cats and r["ner_psf"]]
-        if v:
-            return min(v), statistics.median(v), max(v), cats[0]
-    return None
-
-
-def comp_markdown(ext: CompExtraction, rows, cls: str, engine: str) -> str:
-    lines = [
-        "## Comparable Evidence & Appraisal Prep", f"**Asset class:** {cls} | **Engine:** {engine}", "",
-        f"**Subject:** {ext.subject.description} ({ext.subject.area_sqft:,.0f} sq ft)", "",
-        "| Ref | Location / type | Size | Headline £/sq ft | Net eff. £/sq ft | RICS cat. | Adj. | Reasoning |",
-        "|---|---|---|---|---|---|---|---|",
-    ]
-    for r in rows:
-        c = r["comp"]
-        hp = f"{r['headline_psf']:.2f}" if r["headline_psf"] else "n/a"
-        np_ = f"{r['ner_psf']:.2f}" if r["ner_psf"] else "n/a"
-        lines.append(f"| {c.ref} | {c.description} | {c.area_sqft:,.0f} | {hp} | {np_} | {r['cat']} | {r['adj']} | {r['adj_why']} |")
-    rg = evidence_range(rows)
-    if rg:
-        lines += ["", f"**Indicative net effective evidence range (Category {rg[3]}):** £{rg[0]:.2f} – £{rg[2]:.2f} per sq ft (median £{rg[1]:.2f}). "
-                  "Not a valuation opinion."]
-    lines += ["", "### Comparable Alerts"]
-    for r in rows:
-        for a in r["alerts"]:
-            lines.append(f"- **{r['comp'].ref}:** {a}")
-    lines += ["", "### Market Flags"] + [f"- {x}" for x in ext.market_flags]
-    lines += ["", "### Registered Valuer Verification Checklist"] + [f"- [ ] {x}" for x in ext.verification_questions]
-    return "\n".join(lines)
-
-
-# =========================================================
-# STEP A — CATEGORY B PUBLIC MARKET COMP SCOUT
-# =========================================================
-SCOUT_CLASSES = ["Retail", "Office", "Industrial / Warehouse", "Residential / Land", "Specialist / Leisure"]
-DEAL_TYPES = ["To Let (Quoting Rents)", "Investment / For Sale"]
-SCOUT_TO_STEP_B = {
-    "Retail": "Retail", "Office": "Office", "Industrial / Warehouse": "Specialist & Industrial",
-    "Residential / Land": "Residential & Development Land", "Specialist / Leisure": "Specialist & Industrial",
-}
-SCOUT_BANNER = (
-    "**RICS governance:** public listings are **Category B (quoting / asking) evidence**. They are not achieved rents. "
-    "Verify against completed deals (Category A) and confidential incentives (rent-free, capital contributions, breaks) before relying on them."
-)
-SCOUT_SYSTEM = """
-You are a Northern Ireland commercial property market researcher supporting a RICS Registered Valuer.
-Use Google Search to find CURRENT public listings in Northern Ireland that match the request. Preferred sources include
-PropertyPal Commercial, LoopNet UK, McConnell, CBRE NI, Savills NI, Osborne King, Lisney and BRG Gibson Auctions.
-RULES:
-1. Return 3 to 5 comparables that you actually found. NEVER invent listings, figures or sources. Write n/a for any value the listing does not state.
-2. Output ONLY a Markdown table with exactly these 8 columns, in this order, then nothing else except up to two short lines starting with "Note:":
-| Property | Location | Floor area (sq ft) | Quoting rent pa (£) | Asking price (£) | £/sq ft | Spec notes | Source |
-3. Use plain numbers in the numeric columns (e.g. 49500, not "£49.5k"). If only £/sq ft is quoted, multiply by the area for rent pa when the area is stated.
-4. For investment / for-sale searches, put the asking price in 'Asking price' and any stated passing rent in 'Quoting rent pa'.
-5. Source = the agent or site name (e.g. "PropertyPal", "McConnell"). These are quoting / asking figures only; do not describe them as achieved rents.
-6. Use Northern Ireland terminology (LPS, NAV, Business Tenancies (NI) Order 1996) where relevant.
-"""
-
-# Synthetic, clearly-labelled offline sample comps: (property, location, sq ft, rent pa, price, spec)
-SCOUT_FALLBACK = {
-    "Retail": [
-        ("Ground floor retail unit", "Lisburn Road, Belfast BT9", 1650, 49500, 650000, "Prime frontage; A1/A3 consent; fitted"),
-        ("High street shop", "Bow Street, Lisburn BT28", 1800, 32400, 420000, "Secondary pitch; basement storage"),
-        ("Retail unit with first floor", "Church Street, Ballymena BT43", 2200, 28600, 360000, "Corner unit; part vacant first floor"),
-        ("Retail park unit", "Sprucefield, Lisburn BT27", 10000, 125000, 1650000, "Overall basis; service charge £2.10 psf; turnover rent flag"),
-    ],
-    "Office": [
-        ("Grade A open-plan suite", "Linen Quarter, Belfast BT1", 4200, 99750, 1350000, "EPC B; 2 car spaces; raised floors"),
-        ("Second floor office suite", "Great Victoria Street, Belfast BT2", 3000, 51000, 680000, "Grade B; EPC C; lift; no parking"),
-        ("Business park office", "Dundonald, Belfast BT16", 3800, 47500, 640000, "Suburban business park; EPC D; free parking 1:250 sq ft"),
-        ("Refurbished office floor", "Lisburn BT28", 2500, 35000, 470000, "EPC C; 10 car spaces; Cat A fit-out"),
-    ],
-    "Industrial / Warehouse": [
-        ("Detached warehouse", "Mallusk, Newtownabbey BT36", 22000, 143000, 2100000, "8 m eaves; 5 dock doors; secure yard"),
-        ("Distribution unit", "Newtownabbey BT36", 40000, 260000, 3900000, "9 m eaves; 10 dock doors; larger quantum"),
-        ("Industrial unit", "Duncrue, Belfast BT3", 15000, 108750, 1500000, "6 m eaves; tight yard; port-adjacent"),
-        ("Trade counter unit", "Boucher Road, Belfast BT12", 5000, 40000, 560000, "5.5 m eaves; showroom frontage"),
-    ],
-    "Residential / Land": [
-        ("Block of 6 apartments (investment)", "Malone Road, Belfast BT9", 5400, 72000, 1050000, "Fully let; gross yield c. 6.9%; service charge leakage to check"),
-        ("HMO investment", "Stranmillis, Belfast BT9", 3200, 48000, 690000, "Student let; 8 rooms; HMO licensing to confirm"),
-        ("Residential development site", "Lisburn BT27", 0, 0, 1800000, "2.1 acres; outline planning for 28 units; NI Water capacity to confirm"),
-        ("Edge-of-settlement land", "Newtownabbey BT36", 0, 0, 950000, "4 acres; zoned housing; abnormal ground costs likely"),
-    ],
-    "Specialist / Leisure": [
-        ("Gym / leisure unit", "Boucher Road, Belfast BT12", 12000, 96000, 1300000, "Former fitness operator; high ceiling; FMOP needed"),
-        ("Day nursery premises", "Lisburn BT28", 4500, 54000, 720000, "Purpose-built; registered childcare use; trading-based value"),
-        ("Hotel (30 bedrooms)", "Antrim BT41", 0, 0, 2400000, "Trading hotel; accounts needed; profits method"),
-        ("Car wash / forecourt site", "Newtownards BT23", 0, 0, 850000, "Trading site; FMOP; licence to confirm"),
-    ],
-}
-
-
-def scout_fallback(p: dict):
-    rows = []
-    for prop, loc, area, rent, price, spec in SCOUT_FALLBACK[p["cls"]]:
-        sale = p["deal"] == DEAL_TYPES[1]
-        rows.append(dict(property=prop, location=loc, area=float(area), rent=float(rent),
-                         price=float(price) if sale else 0.0, psf=(rent / area if area and rent else 0.0),
-                         spec=spec, source="Offline sample (synthetic)"))
-    return rows
+SCOUT_BANNER = ev.SCOUT_BANNER
 
 
 def extract_grounding_links(resp):
-    """Clickable source URLs from grounding metadata; safe if metadata is empty or missing."""
     links = []
     try:
         gm = resp.candidates[0].grounding_metadata
@@ -738,282 +301,590 @@ def extract_grounding_links(resp):
             uri = getattr(w, "uri", None) if w else None
             if uri:
                 links.append((getattr(w, "title", None) or uri, uri))
-    except Exception:
+    except Exception:  # noqa: BLE001 — metadata is optional
         pass
     return list(dict.fromkeys(links))
 
 
 def scout_with_google_search(api_key: str, p: dict):
-    """Google Search grounding. NOTE: no response_mime_type / schema here (not supported together with search)."""
+    """Google Search grounding (no response schema: not supported together with search)."""
     from google import genai
     from google.genai import types
 
     client = genai.Client(api_key=api_key)
-    prompt = (
-        f"Today's date: {datetime.now():%d %B %Y}\n"
-        f"Find current public Northern Ireland commercial property listings.\n"
-        f"Asset class: {p['cls']}\nLocation / postcode: {p['loc']}\nSize band: {p['size']}\nDeal type: {p['deal']}\n"
-        "Return the Markdown table as instructed."
-    )
-    last = None
-    for model in _models():
-        try:
-            r = client.models.generate_content(
-                model=model, contents=prompt,
-                config=types.GenerateContentConfig(
-                    system_instruction=SCOUT_SYSTEM,
-                    tools=[types.Tool(google_search=types.GoogleSearch())],
-                    temperature=0.2,
-                ),
-            )
-            text = (r.text or "").strip()
-            if not text:
-                raise ValueError("empty response")
-            return text, extract_grounding_links(r), model
-        except Exception as e:
-            last = e
-    raise last
+    prompt = (f"Today's date: {datetime.now():%d %B %Y}\nFind current public Northern Ireland commercial property listings.\n"
+              f"Asset class: {p['cls']}\nLocation / postcode: {p['loc']}\nSize band: {p['size']}\nDeal type: {p['deal']}\n"
+              "Return the Markdown table as instructed.")
 
+    def one(model):
+        r = client.models.generate_content(model=model, contents=prompt, config=types.GenerateContentConfig(
+            system_instruction=ev.SCOUT_SYSTEM, tools=[types.Tool(google_search=types.GoogleSearch())], temperature=0.2))
+        text = (r.text or "").strip()
+        if not text:
+            raise ValueError("empty response")
+        return text, extract_grounding_links(r)
 
-def parse_scout_table(text: str):
-    rows = []
-    for line in text.splitlines():
-        line = line.strip()
-        if not line.startswith("|"):
-            continue
-        cells = [c.strip() for c in line.strip("|").split("|")]
-        if len(cells) < 8 or cells[0].lower().startswith("property") or set(cells[0]) <= set("-: "):
-            continue
-        area, rent, price = _num(cells[2]), _num(cells[3]), _num(cells[4])
-        psf = _num(cells[5]) or (rent / area if area and rent else 0.0)
-        if not rent and psf and area:
-            rent = psf * area
-        rows.append(dict(property=cells[0], location=cells[1], area=area, rent=rent, price=price, psf=psf,
-                         spec=cells[6], source=cells[7]))
-    return rows
-
-
-def scout_to_step_b_text(rows, p: dict) -> str:
-    """Convert scouted comps into the pipe format the Step B analyser reads."""
-    clean = lambda x: re.sub(r"\s+", " ", str(x).replace("|", "/")).strip()
-    nums = [float(n.replace(",", "")) for n in re.findall(r"\d[\d,]*", p["size"])]
-    subj_area = sum(nums[:2]) / len(nums[:2]) if nums else 0
-    date = datetime.now().strftime("%b %Y")
-    lines = [
-        "# ROLE | Ref | Description | Sq ft | Headline rent pa | Term yrs | Rent-free months | Capital contribution | Basis | Similarity | Date | Zone A £psf | Notes",
-        f"SUBJECT | S1 | {clean(p['cls'])} subject, {clean(p['loc'])} | {subj_area:,.0f} | 0 | 0 | 0 | 0 | n/a | Direct | {date} | 0 | "
-        "Subject from Comp Scout inputs — edit size, spec and EPC/eaves details",
-    ]
-    for i, r in enumerate(rows, 1):
-        extra = [clean(r["spec"])]
-        if r["price"]:
-            extra.append(f"Asking price £{r['price']:,.0f}" + (f" (£{r['price'] / r['area']:,.0f}/sq ft)" if r["area"] else ""))
-        extra.append(f"Source: {clean(r['source'])}")
-        lines.append(
-            f"COMP | C{i} | {clean(r['property'])}, {clean(r['location'])} | {r['area']:,.0f} | {r['rent']:,.0f} | 0 | 0 | 0 | "
-            f"Asking / quoting | Direct | {date} | 0 | {' · '.join(extra)}")
-    return "\n".join(lines)
-
-
-def push_scout_to_step_b(rows, p: dict):
-    st.session_state["c_text"] = scout_to_step_b_text(rows, p)
-    st.session_state["c_class"] = SCOUT_TO_STEP_B[p["cls"]]
-    st.session_state["c_sample"] = list(SAMPLE_COMPS)[0]
-    for k in ("c_result", "c_sig"):
-        st.session_state.pop(k, None)
+    (text, links), model = with_model_fallback(one, _models())
+    return text, links, model
 
 
 # =========================================================
-# SESSION STATE + CALLBACKS
+# RENDERING HELPERS
+# =========================================================
+def origin_chip(o):
+    return f'<span class="chip org-{esc(o)}">{esc(ev.ORIGINS.get(o, o or "Manual"))}</span>'
+
+
+def adj_pill(total):
+    cls = "adj-up" if total > 0.05 else "adj-down" if total < -0.05 else "adj-eq"
+    return f'<span class="pill {cls}">{total:+.1f}%</span>'
+
+
+def matrix_html(subject: dict, rows, za: bool) -> str:
+    base_h = "NER Zone A £psf" if za else "NER £psf"
+    head = ["Ref", "Location / type", "Size (sq ft)", "Headline £psf", base_h, "RICS cat.", "Σ adj.", "Adjusted £psf", "Weight"]
+    h = '<div class="wrap"><table class="mx"><thead><tr>' + "".join(f"<th>{x}</th>" for x in head) + "</tr></thead><tbody>"
+    area = f"{fnum(subject.get('area_sqft')):,.0f}" + (f"<br><small>ITZA {fnum(subject.get('itza_sqft')):,.0f}</small>" if fnum(subject.get("itza_sqft")) else "")
+    h += (f'<tr class="subj"><td><span class="ref s">{esc(subject.get("ref") or "S1")}</span></td>'
+          f'<td>{esc(subject.get("description") or "Subject (enter details on the Evidence tab)")}<br><small>Subject asset</small></td>'
+          f'<td class="num">{area}</td><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td></tr>')
+    for r in rows:
+        c = r["comp"]
+        hp = gbp(r["headline_psf"], 2) if r["headline_psf"] else "n/a"
+        bp = gbp(r["base"], 2) if r["base"] else "n/a"
+        ap = gbp(r["adjusted"], 2) if r["adjusted"] else "n/a"
+        w = f"{r['weight']:g}" if r["include"] and r["weight"] > 0 and r["adjusted"] else '<span class="muted">excl.</span>'
+        d = f"{c['date']:%b %Y}" if c.get("date") else "no date"
+        h += (f'<tr><td><span class="ref">{esc(c["ref"])}</span><br>{origin_chip(c.get("origin"))}</td>'
+              f'<td>{esc(c.get("description"))}<br><small>{esc(d)} · {esc(c.get("basis"))}'
+              f'{" · 🔒 confidential" if c.get("confidential") else ""}</small></td>'
+              f'<td class="num">{fnum(c.get("area_sqft")):,.0f}</td><td class="num">{hp}</td><td class="num">{bp}</td>'
+              f'<td><span class="pill cat-{r["cat"].lower()}">Cat {r["cat"]}</span></td><td>{adj_pill(r["total_adj"])}</td>'
+              f'<td class="num"><b>{ap}</b></td><td class="num">{w}</td></tr>')
+    return h + "</tbody></table></div>"
+
+
+def scout_table_html(rows) -> str:
+    head = ["Property", "Location", "Area (sq ft)", "Quoting rent pa", "Asking price", "£/sq ft", "Spec notes", "Evidence", "Source"]
+    h = '<div class="wrap"><table class="mx"><thead><tr>' + "".join(f"<th>{x}</th>" for x in head) + "</tr></thead><tbody>"
+    for r in rows:
+        area = f"{r['area']:,.0f}" if r["area"] else "n/a"
+        h += (f'<tr><td><b>{esc(r["property"])}</b></td><td>{esc(r["location"])}</td><td class="num">{area}</td>'
+              f'<td class="num">{gbp(r["rent"]) if r["rent"] else "n/a"}</td><td class="num">{gbp(r["price"]) if r["price"] else "n/a"}</td>'
+              f'<td class="num"><b>{"£%.2f" % r["psf"] if r["psf"] else "n/a"}</b></td><td><small>{esc(r["spec"])}</small></td>'
+              f'<td><span class="pill cat-b">Cat B</span></td><td><small>{esc(r["source"])}</small></td></tr>')
+    return h + "</tbody></table></div>"
+
+
+def derived_flags(rows, za, cls):
+    """Deterministic market/evidence flags (used offline and alongside any AI flags)."""
+    cats = [r["cat"] for r in rows]
+    f = []
+    if rows and "A" not in cats:
+        f.append("No Category A evidence: the adopted rent rests on asking, agreed or indirect deals — lower confidence.")
+    n_ask = sum(1 for r in rows if r["comp"].get("basis") == "Asking / quoting")
+    if n_ask:
+        f.append(f"{n_ask} asking/quoting comparable(s): quoting rents typically exceed achieved rents once incentives are agreed.")
+    old = [r["ref"] for r in rows if (calcs.months_ago(r["comp"].get("date")) or 0) > 12]
+    if old:
+        f.append(f"Historic evidence ({', '.join(old)}) is over 12 months old — check the time adjustment against market movement.")
+    nodate = [r["ref"] for r in rows if not r["comp"].get("date") and r["cat"] != "C"]
+    if nodate:
+        f.append(f"No date recorded for {', '.join(nodate)} — they cannot be aged or time-adjusted.")
+    heavy = [r["ref"] for r in rows if r["headline_psf"] and r["ner_psf"] and r["ner_psf"] < r["headline_psf"] * .85]
+    if heavy:
+        f.append(f"Heavy incentives on {', '.join(heavy)} (net effective >15% below headline) — confirm side letters.")
+    if za:
+        f.append("Retail analysis is on Zone A (ITZA) — confirm zoning depth and measurement basis for every comparable.")
+    elif cls == "Retail":
+        f.append("Retail evidence without Zone A figures is analysed on overall £/sq ft — not like-for-like with ITZA evidence.")
+    return f
+
+
+# =========================================================
+# SESSION STATE
 # =========================================================
 def _env_key() -> str:
     k = os.environ.get("GEMINI_API_KEY", "")
     if not k:
         try:
             k = st.secrets.get("GEMINI_API_KEY", "")
-        except Exception:
+        except Exception:  # noqa: BLE001 — no secrets file
             k = ""
     return k
 
 
-MODE_AI, MODE_OFF = "Gemini AI analysis", "Offline rule-based mode (no API key)"
+MODE_AI, MODE_OFF = "Gemini AI (live scout + AI extraction)", "Offline (no API key)"
+ADD, REPLACE = "Add to existing", "Replace"
+CALC_DEFAULTS = dict(
+    k_hr=100000.0, k_ar=5000.0, k_tm=5.0, k_br=0.0, k_rf=6.0, k_cap=0.0, k_nr=100000.0, k_ny=7.5, k_pc=6.8, k_cx=0.0,
+    k_rr=40000.0, k_nav=35000.0, k_pp=58.0, k_sc=3000.0, k_to=350000.0, k_or=99750.0, k_oa=4200.0, k_sp=2, k_spr=1500.0,
+    k_pr=2000000.0, k_gr=150000.0, k_lk=22.0, k_gdv=12000000.0, k_bc=7000000.0, k_fee=12.0, k_fin=7.0, k_prof=17.5,
+    k_ab=250000.0, k_bld=25000.0, k_site=62500.0, k_fm=400000.0, k_op=150000.0, k_yl=8.0,
+    z_area=1200.0, z_front=20.0, z_depth=20.0)
 _k = _env_key()
-for key, val in {"api_key_input": _k,
-                 "mode": MODE_AI if _k else MODE_OFF, "c_sample": list(SAMPLE_COMPS)[0], "c_text": "", "c_class": ASSET_CLASSES[0],
-                 "s_class": SCOUT_CLASSES[0], "s_loc": "Belfast BT1", "s_size": "1,500 - 3,000 sq ft", "s_deal": DEAL_TYPES[0]}.items():
-    st.session_state.setdefault(key, val)
+DEFAULTS = dict(
+    api_key_input=_k, mode=MODE_AI if _k else MODE_OFF, asset_class="Office", growth_pa=2.0, discount_on=False,
+    discount_rate=7.0, anonymise=True, add_mode=ADD, subject_base=ev.blank_subject(), subject_ver=0, comps_base=[],
+    comps_ver=0, adj_base={}, adj_ver=0, adj_refs=None, ai_flags=[], ai_checks=[], s_class=ev.SCOUT_CLASSES[1],
+    s_loc="Belfast BT1", s_size="3,000 - 8,000 sq ft", s_deal=ev.DEAL_TYPES[0], sample_pick=list(ev.SAMPLE_COMPS)[0],
+    ov_on=False, ov_val=0.0, last_push=None, import_ver=0, **CALC_DEFAULTS)
+for _key, _val in DEFAULTS.items():
+    st.session_state.setdefault(_key, _val)
+ss = st.session_state
+
+# values queued by buttons for widgets that were already drawn this run (applied before any widget renders)
+for _key, _val in ss.pop("_pending", {}).items():
+    ss[_key] = _val
 
 
-def load_comp_sample():
-    text, cls = SAMPLE_COMPS[st.session_state["c_sample"]]
-    st.session_state["c_text"], st.session_state["c_class"] = text, cls
-    for k in ("c_result", "c_sig"):
-        st.session_state.pop(k, None)
+def queue(**kv):
+    ss.setdefault("_pending", {}).update(kv)
+
+
+def set_comps(rows):
+    ss.comps_base = rows
+    ss.comps_ver += 1
+    ss.pop("comps_current", None)
+
+
+def set_subject(s):
+    ss.subject_base = s
+    ss.subject_ver += 1
+    ss.pop("subject_current", None)
+
+
+def current_comps():
+    return ss.get("comps_current", ss.comps_base)
+
+
+def current_subject():
+    return ss.get("subject_current", ss.subject_base)
+
+
+def add_evidence(rows, what, subject=None):
+    existing = current_comps()
+    mode = "replace" if (ss.add_mode == REPLACE and existing) else "add"
+    set_comps(ev.append_comps(existing, rows, mode))
+    if subject and ev.subject_is_blank(current_subject()):
+        set_subject(subject)
+    ss.flash = f"{len(rows)} {what} {'replaced the previous evidence' if mode == 'replace' else 'added to the evidence grid'}."
 
 
 def purge():
-    st.session_state.clear()
+    """Clear all job data but keep the API key and engine choice."""
+    keep = {k: ss[k] for k in ("api_key_input", "mode") if k in ss}
+    ss.clear()
+    ss.update(keep)
+
+
+def clear_key():
+    ss.api_key_input = ""
+    ss.mode = MODE_OFF
+
+
+def ov_toggled():
+    if ss.ov_on and ss.get("_last_adopted"):
+        ss.ov_val = round(ss._last_adopted, 2)
 
 
 # =========================================================
 # SIDEBAR
 # =========================================================
 with st.sidebar:
-    html('<div class="sb-brand"><div class="sb-logo">🏢</div><div><div class="sb-name">Comparable Evidence</div>'
+    html('<div class="sb-brand"><div class="sb-logo">📊</div><div><div class="sb-name">Comparable Evidence</div>'
          '<div class="sb-sub">RICS Red Book evidence workspace</div></div></div>')
     html('<div class="sb-h">Data governance</div>')
-    enable_redaction = st.toggle("Auto-redact client & property names", value=True,
-                                 help="Masks company names, postcodes and street addresses locally before any text is sent to the AI model.")
-    html('<ul class="sb-list"><li>Stateless session (no database)</li><li>Local entity masking before any API call</li>'
-         '<li>Synthetic NI test cases only</li><li>Registered Valuer sign-off required</li></ul>')
-    st.button("🗑️ Purge session data", width="stretch", on_click=purge)
+    enable_redaction = st.toggle("Auto-redact names before any AI call", value=True,
+                                 help="Masks company names, postcodes and street addresses locally before text is sent to the AI model.")
+    html('<ul class="sb-list"><li>Stateless session (no database)</li><li>Local masking before any API call</li>'
+         '<li>Confidential comps anonymised in exports</li><li>Registered Valuer sign-off required</li></ul>')
+    st.button("🗑️ Purge job data (keeps API key)", width="stretch", on_click=purge)
     html('<div class="sb-h">Analysis engine</div>')
     st.radio("Mode", [MODE_AI, MODE_OFF], key="mode", label_visibility="collapsed")
     st.text_input("Gemini API key", type="password", key="api_key_input",
                   help="Or set GEMINI_API_KEY as an environment variable. Held for this session only.")
-    if st.session_state["mode"] == MODE_AI and not st.session_state["api_key_input"]:
+    if ss.api_key_input:
+        st.button("Clear API key", on_click=clear_key)
+    elif ss.mode == MODE_AI:
         st.warning("No API key — enter one, or switch to offline mode.")
+    html('<div class="sb-h">Analysis settings</div>')
+    st.number_input("Rental growth for time adjustments (% pa)", -10.0, 20.0, step=0.5, key="growth_pa",
+                    help="Used to suggest date/time adjustments. Click 'Reset to suggestions' on the Analysis tab to re-apply.")
+    st.toggle("Discounted net effective rent", key="discount_on",
+              help="Off = incentives spread straight-line over the term certain to first break.")
+    if ss.discount_on:
+        st.number_input("Discount rate (% pa)", 0.0, 25.0, step=0.25, key="discount_rate")
     st.caption("Model order: " + " → ".join(_models()))
 
-use_ai = st.session_state["mode"] == MODE_AI and bool(st.session_state["api_key_input"])
+use_ai = ss.mode == MODE_AI and bool(ss.api_key_input)
+disc = ss.discount_rate if ss.discount_on else 0.0
 
 # =========================================================
 # HERO
 # =========================================================
-_eng = ("Gemini AI", P["low"]) if use_ai else ("Offline rules", P["med"])
+_eng = ("Gemini AI", P["low"]) if use_ai else ("Offline", P["med"])
 html(f'''<div class="hero"><h1>Comparable Evidence Workspace</h1>
 <p>Gather, grade and analyse Northern Ireland letting evidence: import the agency deal log, scout public quoting rents,
 tag every comparable RICS Category A/B/C, quantify adjustments and adopt a rent — ready for a Registered Valuer to review.</p>
 <div class="chips"><span class="glass"><span class="dot" style="background:{_eng[1]}"></span>Engine: {_eng[0]}</span>
 <span class="glass"><span class="dot" style="background:{P['low'] if enable_redaction else P['high']}"></span>Redaction {"on" if enable_redaction else "off"}</span>
-<span class="glass">📍 Northern Ireland context</span><span class="glass">📘 RICS Red Book aligned</span></div></div>''')
+<span class="glass">📍 Northern Ireland · LPS · BT(NI)O 1996</span><span class="glass">📘 RICS Red Book aligned</span></div></div>''')
 
-tab2 = st.container()
+t_ev, t_an, t_calc, t_out = st.tabs(["📥  Evidence", "📊  Analysis & adopted rent", "🧮  Calculators", "📤  Export & save"])
 
 # =========================================================
-# MAIN — COMPARABLE EVIDENCE
+# TAB 1 — EVIDENCE
 # =========================================================
-with tab2:
+with t_ev:
+    if ss.get("flash"):
+        note("✅ " + ss.pop("flash"), "info")
+    top1, top2, top3 = st.columns([1, 1.6, .6])
+    top1.selectbox("Asset class", ev.ASSET_CLASSES, key="asset_class")
+    top2.selectbox("Or load a sample pack (SYNTHETIC)", list(ev.SAMPLE_COMPS), key="sample_pick")
+    top3.write("")
+    if top3.button("Load pack", width="stretch", disabled=ss.sample_pick == list(ev.SAMPLE_COMPS)[0]):
+        s_, comps_, cls_ = ev.load_sample(ss.sample_pick)
+        add_evidence(comps_, "sample comparables")
+        set_subject(s_)
+        queue(asset_class=cls_)
+        st.rerun()
+
+    # ---- subject
     with st.container(border=True):
-        section("Category B market scout", "Live search of public Northern Ireland listings — quoting / asking evidence. "
-                "Search terms only: don't type client names or confidential details.", "A")
-        sa, sb, sc_, sd = st.columns(4)
-        sa.selectbox("Asset class", SCOUT_CLASSES, key="s_class")
-        sb.text_input("NI location / postcode", key="s_loc", placeholder="e.g. Belfast BT1, Lisburn BT28, Mallusk / Newtownabbey")
-        sc_.text_input("Size band (sq ft)", key="s_size", placeholder="e.g. 1,500 - 3,000 sq ft")
-        sd.selectbox("Deal type", DEAL_TYPES, key="s_deal")
-        note(SCOUT_BANNER, "warn")
-        run_scout = st.button("🔍 Scout public NI comparables", type="primary", width="stretch")
+        section("Subject property", "Editable — the comparables are adjusted to this property", "1")
+        sdf = st.data_editor(
+            ev.subject_df(ss.subject_base), key=f"subj_ed_{ss.subject_ver}", hide_index=True, num_rows="fixed", width="stretch",
+            column_config={
+                "ref": st.column_config.TextColumn("Ref", width="small"),
+                "description": st.column_config.TextColumn("Address / description", width="large",
+                                                           help="Include grade/spec words (e.g. 'Grade A', 'prime') — they drive the suggestions"),
+                "area_sqft": st.column_config.NumberColumn("Area (sq ft)", min_value=0, format="%d"),
+                "itza_sqft": st.column_config.NumberColumn("ITZA (sq ft)", min_value=0, format="%d", help="Retail only — use the ITZA helper"),
+                "epc": st.column_config.SelectboxColumn("EPC", options=["", "A", "B", "C", "D", "E", "F", "G"]),
+                "eaves_m": st.column_config.NumberColumn("Eaves (m)", min_value=0, format="%.1f"),
+                "notes": st.column_config.TextColumn("Notes / spec", width="large")})
+        subject_raw = ev.subject_raw(sdf)
+        ss.subject_current = subject_raw
+        subject = ev.subject_record(sdf)
+        if ss.asset_class == "Retail":
+            with st.expander("📐 ITZA zoning helper (halving back)"):
+                z1, z2, z3 = st.columns(3)
+                z1.number_input("Ground-floor sales area (sq ft)", 0.0, step=50.0, key="z_area")
+                z2.number_input("Frontage (ft)", 1.0, step=1.0, key="z_front")
+                z3.number_input("Zone depth (ft)", 5.0, 50.0, step=1.0, key="z_depth")
+                depth = ss.z_area / ss.z_front if ss.z_front else 0
+                itza_val, zones = calcs.itza(depth, ss.z_front, ss.z_depth)
+                html('<div class="panel"><p>' + f"Depth {depth:,.1f} ft → " + " · ".join(
+                    f"{n} {a:,.0f} sq ft × {f:g}" for n, a, f in zones) + f" = <b>ITZA {itza_val:,.0f} sq ft</b></p></div>")
+                if st.button("Use as subject ITZA"):
+                    set_subject(dict(subject_raw, itza_sqft=round(itza_val)))
+                    st.rerun()
 
-        if run_scout:
-            sp = dict(cls=st.session_state["s_class"], loc=st.session_state["s_loc"].strip() or "Belfast",
-                      size=st.session_state["s_size"].strip(), deal=st.session_state["s_deal"])
-            s_rows, s_raw, s_links, s_live, s_engine = [], "", [], False, ""
-            with st.spinner("Searching public Northern Ireland sources..."):
-                if use_ai:
-                    try:
-                        s_raw, s_links, s_model = scout_with_google_search(st.session_state["api_key_input"], sp)
-                        s_rows = parse_scout_table(s_raw)
-                        if s_rows:
-                            s_live, s_engine = True, f"Gemini + Google Search ({s_model})"
-                        else:
-                            st.warning("The search returned results in an unexpected format — loading offline sample comps instead.")
-                    except Exception as e:
-                        st.error(f"Live search failed ({e}). Loading offline sample comps instead.")
-                else:
-                    st.info("Offline mode or no API key — loading pre-built NI Category B sample comps.")
-                if not s_rows:
-                    s_rows, s_links = scout_fallback(sp), []
-                    s_engine = "Offline sample (synthetic, not live listings)"
-            st.session_state["scout"] = dict(rows=s_rows, raw=s_raw, links=s_links, live=s_live, engine=s_engine, params=sp)
-            push_scout_to_step_b(s_rows, sp)
+    # ---- add evidence
+    with st.container(border=True):
+        section("Add evidence", "Import the deal log, scout public listings or paste evidence — everything lands in the grid below", "2")
+        if current_comps():
+            st.radio(f"The grid already holds {len(current_comps())} comparable(s). New evidence should:", [ADD, REPLACE],
+                     key="add_mode", horizontal=True)
+        s_imp, s_scout, s_paste = st.tabs(["📂 Import deal log (Category A)", "🔍 Category B scout", "✍️ Paste evidence (AI extraction)"])
 
-        scout = st.session_state.get("scout")
-        if scout:
-            Pm = scout["params"]
-            html(f'<span class="chip solid">⚙️ {esc(scout["engine"])}</span>' + "".join(
-                f'<span class="chip">{esc(x)}</span>' for x in (Pm["cls"], Pm["loc"], Pm["size"], Pm["deal"]) if x))
-            if not scout["live"]:
-                note("Showing synthetic illustrative Category B comps — **not live listings**. Add a Gemini API key for live search.", "warn")
-            html(scout_table_html(scout["rows"]))
-            if scout["links"]:
-                html('<div style="margin-top:.7rem"><b style="font-size:.8rem">Source links (Google Search grounding)</b><br>' + "".join(
-                    f'<a class="chip" href="{esc(u)}" target="_blank" rel="noopener">🔗 {esc(t[:60])}</a>' for t, u in scout["links"][:10]) + "</div>")
-            elif scout["live"]:
-                st.caption("No grounding links were returned — verify each listing with the agent directly.")
-            note(f"✅ {len(scout['rows'])} comparable(s) loaded into **Step B** below. Edit them if needed, then click **Run comparable analysis**.", "info")
-            if scout["raw"] and scout["live"]:
-                with st.expander("Raw search output"):
-                    st.markdown(scout["raw"])
+        # ---- deal log import
+        with s_imp:
+            st.caption("Your agency team's completed lettings become Category A evidence. Upload an .xlsx or .csv deal log — "
+                       "columns are matched automatically and can be re-mapped by hand.")
+            u1, u2 = st.columns([2, 1])
+            up = u1.file_uploader("Deal log (.xlsx / .csv)", type=["xlsx", "csv"], key=f"upload_{ss.import_ver}")
+            u2.write("")
+            if u2.button("Use the SYNTHETIC sample deal log", width="stretch"):
+                path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "samples", "belfast_deal_log_SYNTHETIC.xlsx")
+                with open(path, "rb") as fh:
+                    ss.import_src = (os.path.basename(path), fh.read())
+            src = (up.name, up.getvalue()) if up is not None else ss.get("import_src")
+            if src:
+                try:
+                    raw_df = ev.read_upload(*src)
+                except Exception as e:  # noqa: BLE001 — any unreadable file
+                    raw_df = None
+                    st.error(f"Couldn't read {src[0]}: it doesn't look like a valid Excel or CSV deal log ({type(e).__name__}).")
+                if raw_df is not None:
+                    if "synthetic" in src[0].lower():
+                        note("**SYNTHETIC demo data** — fictional deals for demonstration only, not real transactions.", "warn")
+                    sig = abs(hash((src[0], len(src[1])))) % 10 ** 8
+                    auto = ev.auto_map(raw_df.columns)
+                    cols = ["— not mapped —"] + list(raw_df.columns)
+                    missing = [k for k, (_, _, req) in ev.IMPORT_TARGETS.items() if req and not auto.get(k)]
+                    st.caption(f"**{src[0]}** — {len(raw_df)} rows, {raw_df.shape[1]} columns. "
+                               f"{sum(1 for v in auto.values() if v)} fields matched automatically.")
+                    with st.expander("🔗 Column mapping" + (" — required fields need mapping" if missing else ""), expanded=bool(missing)):
+                        mapping = {}
+                        mc = st.columns(3)
+                        for i, (k, (label, _, req)) in enumerate(ev.IMPORT_TARGETS.items()):
+                            choice = mc[i % 3].selectbox(label + (" *" if req else ""), cols,
+                                                         index=cols.index(auto[k]) if auto.get(k) else 0, key=f"map_{k}_{sig}")
+                            mapping[k] = None if choice == cols[0] else choice
+                    f1, f2 = st.columns(2)
+                    df_use = raw_df
+                    if mapping.get("use"):
+                        uses = sorted(str(x) for x in raw_df[mapping["use"]].dropna().unique())
+                        pick = f1.multiselect("Include uses", uses, default=uses, key=f"uses_{sig}")
+                        df_use = raw_df[raw_df[mapping["use"]].astype(str).isin(pick)]
+                    direct_sub = None
+                    if mapping.get("submarket") and not mapping.get("similarity"):
+                        subs = sorted(str(x) for x in raw_df[mapping["submarket"]].dropna().unique())
+                        opt = f2.selectbox("Subject's sub-market (deals here = Direct, others = Adjacent)",
+                                           ["(treat every deal as Direct)"] + subs, key=f"sub_{sig}")
+                        direct_sub = None if opt.startswith("(") else opt
+                    rows_imp, warns = ev.apply_mapping(df_use, mapping, direct_submarket=direct_sub)
+                    for w_ in warns:
+                        st.caption("⚠️ " + w_)
+                    if rows_imp:
+                        prev = [{"Address": r["description"], "Date": f"{r['date']:%b %Y}" if r["date"] else "",
+                                 "Basis": r["basis"], "Similarity": r["similarity"], "Sq ft": r["area_sqft"],
+                                 "Rent £ pa": r["headline_rent_pa"], "Cat": calcs.rics_category(r)[0],
+                                 "Confidential": "🔒" if r["confidential"] else ""} for r in rows_imp]
+                        st.dataframe(prev, hide_index=True, width="stretch", height=min(38 * len(prev) + 40, 320))
+                        cats_ = [p_["Cat"] for p_ in prev]
+                        if st.button(f"⬇️ Import {len(rows_imp)} deals into the grid  ·  A {cats_.count('A')} · "
+                                     f"B {cats_.count('B')} · C {cats_.count('C')}", type="primary", width="stretch"):
+                            add_evidence(rows_imp, "deal-log comparables")
+                            ss.pop("import_src", None)
+                            ss.import_ver += 1
+                            st.rerun()
 
-    st.write("")
-    d_in, d_out = st.columns([1, 1.6], gap="large")
-    with d_in:
-        with st.container(border=True):
-            section("Comparable evidence", "Subject + comps — from the scout, a sample pack, or pasted", "B")
-            st.selectbox("One-click NI sample comp pack:", list(SAMPLE_COMPS), key="c_sample", on_change=load_comp_sample)
-            st.selectbox("Asset class:", ASSET_CLASSES, key="c_class")
-            st.text_area("Paste subject + comparables (editable):", key="c_text", height=300,
-                         placeholder="SUBJECT | S1 | Description | 5,000 | 0 | 0 | 0 | 0 | n/a | Direct | Nov 2026 | 0 | Notes\nCOMP | C1 | Description | 4,200 | 99,750 | 5 | 6 | 0 | Completed letting | Direct | Sep 2026 | 0 | Notes")
-            with st.expander("ℹ️ Input format"):
-                st.markdown(COMP_FORMAT_HELP)
-            cls, craw = st.session_state["c_class"], st.session_state["c_text"]
-            if enable_redaction and craw.strip():
-                cproc, clog = redact_sensitive_entities(craw)
-                if clog:
-                    st.caption("Local masks applied before AI: " + ", ".join(clog))
-            else:
-                cproc = craw
-            run_comps = st.button("⚡ Run comparable analysis", type="primary", width="stretch")
-    csig = hash((cproc, cls))
-
-    with d_out:
-        section("Evidence analysis & appraisal prep", "RICS A/B/C hierarchy, net effective rents and adjustment matrix")
-        if run_comps:
-            if not cproc.strip():
-                st.warning("Load a sample comp pack or paste evidence on the left first.")
-            else:
-                ext, engine = None, ""
-                with st.spinner("Tagging evidence, calculating net effective rents and building the adjustment matrix..."):
+        # ---- Category B scout
+        with s_scout:
+            st.caption("Search public NI listings for quoting-rent / asking-price evidence. Search terms only — "
+                       "no client names or confidential details. No sites are scraped: live mode uses Google Search grounding.")
+            sa, sb, sc_, sd = st.columns(4)
+            sa.selectbox("Asset class", ev.SCOUT_CLASSES, key="s_class")
+            sb.text_input("NI location / postcode", key="s_loc", placeholder="e.g. Belfast BT1, Lisburn BT28, Mallusk")
+            sc_.text_input("Size band (sq ft)", key="s_size", placeholder="e.g. 1,500 - 3,000 sq ft")
+            sd.selectbox("Deal type", ev.DEAL_TYPES, key="s_deal")
+            note(SCOUT_BANNER, "warn")
+            if st.button("🔍 Scout public NI comparables", type="primary", width="stretch"):
+                sp = dict(cls=ss.s_class, loc=ss.s_loc.strip() or "Belfast", size=ss.s_size.strip(), deal=ss.s_deal)
+                s_rows, s_raw, s_links, s_live, s_engine, s_msg = [], "", [], False, "", ""
+                with st.spinner("Searching public Northern Ireland sources..."):
                     if use_ai:
                         try:
-                            prompt = f"Today's date: {datetime.now():%d %B %Y}\nAsset class: {cls}\n\nEvidence:\n{cproc}"
-                            ext, model = call_gemini(CompExtraction, COMP_SYSTEM, prompt, st.session_state["api_key_input"])
-                            engine = f"Gemini ({model})"
-                        except Exception as e:
-                            st.error(f"Gemini call failed: {e}. Trying the offline parser on your text instead.")
-                    if ext is None:
-                        ext, errs = parse_comp_table(cproc)
-                        engine = "Offline parser" if not use_ai else "Offline parser (AI call failed)"
-                        if ext is None:
-                            st.error("Couldn't read the evidence offline. " + " ".join(errs))
-                            st.markdown(COMP_FORMAT_HELP)
-                        else:
-                            for e_ in errs: st.warning(e_)
-                            ext.market_flags = ["Offline mode: location/spec adjustments are keyword heuristics — confirm each one."]
-                            ext.verification_questions = CLASS_CHECKS[cls]
-                if ext is not None:
-                    st.session_state["c_result"] = dict(ext=ext, engine=engine, cls=cls, sig=csig)
+                            s_raw, s_links, s_model = scout_with_google_search(ss.api_key_input, sp)
+                            s_rows = ev.parse_scout_table(s_raw)
+                            if s_rows:
+                                s_live, s_engine = True, f"Gemini + Google Search ({s_model})"
+                            else:
+                                s_msg = "The live search answered in an unexpected format — showing synthetic samples instead."
+                        except AIError as e:
+                            s_msg = f"{e} Showing synthetic sample comps instead."
+                    if not s_rows:
+                        s_rows, s_links = ev.scout_fallback(sp), []
+                        s_engine = "Offline sample (SYNTHETIC — not live listings)"
+                ss.scout = dict(rows=s_rows, raw=s_raw, links=s_links, live=s_live, engine=s_engine, params=sp, msg=s_msg)
+                was_empty = not current_comps()
+                add_evidence(ev.rows_from_scout(s_rows), "scouted Category B comparables", subject=ev.subject_from_scout(sp))
+                if was_empty or ss.add_mode == REPLACE:
+                    queue(asset_class=ev.SCOUT_TO_CLASS[sp["cls"]])
+                st.rerun()
+            scout = ss.get("scout")
+            if scout:
+                Pm = scout["params"]
+                if scout.get("msg"):
+                    note(scout["msg"], "warn")
+                html(f'<span class="chip solid">⚙️ {esc(scout["engine"])}</span>' + "".join(
+                    f'<span class="chip">{esc(x)}</span>' for x in (Pm["cls"], Pm["loc"], Pm["size"], Pm["deal"]) if x))
+                if not scout["live"]:
+                    note("Last scout used **SYNTHETIC illustrative comps — not live listings**. Add a Gemini API key for live search.", "warn")
+                html(scout_table_html(scout["rows"]))
+                if scout["links"]:
+                    html('<div style="margin-top:.7rem"><b style="font-size:.8rem">Source links (Google Search grounding)</b><br>' + "".join(
+                        f'<a class="chip" href="{esc(u)}" target="_blank" rel="noopener">🔗 {esc(t[:60])}</a>' for t, u in scout["links"][:10]) + "</div>")
 
-        res = st.session_state.get("c_result")
-        if res:
-            ext, rows, rcls = res["ext"], analyse_comps(res["ext"], res["cls"]), res["cls"]
-            if res["sig"] != csig:
-                note("The evidence or asset class has changed since this analysis — click **Run comparable analysis** to refresh.", "info")
-            html(f'<span class="chip solid">⚙️ {esc(res["engine"])}</span><span class="chip">🏷️ {esc(rcls)}</span>')
+        # ---- paste evidence (AI extraction)
+        with s_paste:
+            st.caption("Optional: paste agent emails, schedules or notes. With a Gemini key the text is redacted locally, then "
+                       "extracted into the grid. Offline, use the pipe format below.")
+            st.text_area("Evidence text", key="paste_text", height=160,
+                         placeholder="e.g. 'Unit 4 Mallusk let at £6.50 psf, 10 yrs, 3 months free, Sept 2026...'")
+            with st.expander("ℹ️ Offline pipe format"):
+                st.markdown(ev.COMP_FORMAT_HELP)
+            ptxt = ss.get("paste_text", "")
+            if enable_redaction and ptxt.strip():
+                pproc, plog = redact_sensitive_entities(ptxt)
+                if plog:
+                    st.caption("Local masks applied before AI: " + ", ".join(plog))
+            else:
+                pproc = ptxt
+            if st.button("✨ Extract into the grid", width="stretch", disabled=not ptxt.strip()):
+                subj_new, rows_new, flags_, checks_, err = None, [], [], [], ""
+                if use_ai:
+                    try:
+                        with st.spinner("Extracting comparables..."):
+                            prompt = f"Today's date: {datetime.now():%d %B %Y}\nAsset class: {ss.asset_class}\n\nEvidence:\n{pproc}"
+                            ext, _model = call_gemini(ev.CompExtraction, ev.COMP_SYSTEM, prompt, ss.api_key_input)
+                        subj_new, rows_new, flags_, checks_ = ev.rows_from_extraction(ext)
+                    except AIError as e:
+                        err = f"{e} Trying the offline pipe format instead."
+                if not rows_new:
+                    subj_new, rows_new, errs = ev.parse_comp_table(ptxt, origin="ai")
+                    if not rows_new:
+                        err = (err + " " if err else "") + ("No comparables found. " + " ".join(errs) if errs else
+                                                            "No comparables found — use a Gemini key for free text, or the pipe format.")
+                if rows_new:
+                    ss.ai_flags, ss.ai_checks = flags_, checks_
+                    add_evidence(rows_new, "pasted comparables", subject=subj_new)
+                    if err:
+                        ss.flash += " " + err
+                    st.rerun()
+                else:
+                    st.error(err)
+
+    # ---- comps grid
+    with st.container(border=True):
+        section("Comparable evidence grid", "Edit any cell · add rows at the bottom · origin shows where each comp came from", "3")
+        cdf = st.data_editor(
+            ev.comps_df(ss.comps_base), key=f"comps_ed_{ss.comps_ver}", num_rows="dynamic", hide_index=True, width="stretch",
+            height=min(38 * (len(ss.comps_base) + 2) + 10, 560),
+            column_config={
+                "ref": st.column_config.TextColumn("Ref", width="small", disabled=True),
+                "origin": st.column_config.SelectboxColumn("Origin", options=list(ev.ORIGINS), width="small", disabled=True),
+                "description": st.column_config.TextColumn("Address / description", width="large"),
+                "tenant": st.column_config.TextColumn("Tenant"),
+                "area_sqft": st.column_config.NumberColumn("Area sq ft", min_value=0, format="%d"),
+                "headline_rent_pa": st.column_config.NumberColumn("Headline £ pa", min_value=0, format="£%d"),
+                "term_years": st.column_config.NumberColumn("Term yrs", min_value=0, max_value=999, format="%g"),
+                "break_years": st.column_config.NumberColumn("Break yr", min_value=0, max_value=999, format="%g",
+                                                             help="Year of the first tenant break; incentives are spread to it"),
+                "rent_free_months": st.column_config.NumberColumn("Rent-free mths", min_value=0, format="%g"),
+                "capital_contribution": st.column_config.NumberColumn("Cap. contribution £", min_value=0, format="£%d"),
+                "basis": st.column_config.SelectboxColumn("Basis", options=calcs.BASES, required=True),
+                "similarity": st.column_config.SelectboxColumn("Similarity", options=calcs.SIMILARITY, required=True),
+                "date": st.column_config.DateColumn("Date", format="MMM YYYY"),
+                "zone_a_psf": st.column_config.NumberColumn("Zone A £psf", min_value=0, format="£%.2f"),
+                "source": st.column_config.TextColumn("Source", help="Agent, URL or 'internal deal log'"),
+                "confidential": st.column_config.CheckboxColumn("Confidential", help="Anonymised in exports when the toggle is on"),
+                "notes": st.column_config.TextColumn("Notes / spec", width="large", help="EPC, eaves, grade etc. feed the suggestions")})
+        comps = ev.records(cdf)
+        fixed = ev.append_comps(comps, [], "add")
+        needs_fix = any(not c.get("origin") for c in comps) or [c["ref"] for c in fixed] != [c.get("ref") for c in comps]
+        for c in fixed:
+            c["origin"] = c.get("origin") or "manual"
+            c["basis"] = c.get("basis") or "Completed letting"
+            c["similarity"] = c.get("similarity") or "Direct"
+        ss.comps_current = fixed
+        comps = fixed
+        if needs_fix:  # give hand-added rows a ref and origin, then redraw the grid
+            set_comps(fixed)
+            st.rerun()
+        if comps:
+            counts = {}
+            for c in comps:
+                counts[c["origin"]] = counts.get(c["origin"], 0) + 1
+            html("".join(f'{origin_chip(o)}<span class="chip">{n}</span>&nbsp;' for o, n in counts.items()))
+        else:
+            html('<div class="empty"><div class="big">📥</div><b>No evidence yet.</b><br>Import the deal log, run the scout, '
+                 'paste evidence, load a sample pack — or type straight into the grid.</div>')
+
+cls = ss.asset_class
+
+
+# =========================================================
+# ANALYSIS (computed once, shown on the Analysis tab, used by calculators and exports)
+# =========================================================
+def init_adj(c):
+    s_ = calcs.suggest_adjustments(subject, c, ss.growth_pa)
+    cat_ = calcs.rics_category(c)[0]
+    return dict(desc=c.get("description", ""), reasons=s_["reasons"], weight=calcs.default_weight(cat_),
+                include=cat_ != "C", **{k: s_[k] for k in calcs.ADJ_KEYS})
+
+
+refs_sig = [(c["ref"], c.get("description", "")) for c in comps]
+if ss.adj_refs != refs_sig:  # comps added/removed: keep the user's values for unchanged comps, suggest for new ones
+    cur = ss.get("adj_current", ss.adj_base)
+    ss.adj_base = {c["ref"]: (cur[c["ref"]] if c["ref"] in cur and cur[c["ref"]].get("desc") == c.get("description", "")
+                              else init_adj(c)) for c in comps}
+    ss.adj_refs = refs_sig
+    ss.adj_ver += 1
+    ss.pop("adj_current", None)
+
+with t_an:
+    if not comps:
+        html('<div class="empty"><div class="big">📊</div><b>No evidence to analyse yet.</b><br>Add comparables on the '
+             '<b>Evidence</b> tab first.</div>')
+    kpi_box = st.container()  # filled after the adjustments are read, but shown above them
+    adj_df = pd.DataFrame([dict(ref=ref, desc=a["desc"], **{k: float(a[k]) for k in calcs.ADJ_KEYS},
+                                weight=float(a["weight"]), include=bool(a["include"])) for ref, a in ss.adj_base.items()],
+                          columns=["ref", "desc"] + calcs.ADJ_KEYS + ["weight", "include"])
+    if comps:
+        section("Adjustments", "Suggested % adjustments of each comparable to the subject — edit any figure. "
+                "Category A carries most weight; Category C is excluded by default.", "4")
+        pct = lambda label, h: st.column_config.NumberColumn(label, min_value=-50.0, max_value=50.0, step=0.5, format="%+.1f%%", help=h)
+        edited_adj = st.data_editor(
+            adj_df, key=f"adj_ed_{ss.adj_ver}", hide_index=True, num_rows="fixed", width="stretch",
+            column_config={
+                "ref": st.column_config.TextColumn("Ref", width="small", disabled=True),
+                "desc": st.column_config.TextColumn("Comparable", width="large", disabled=True),
+                "adj_location": pct("Location", "Pitch, sub-market, prominence"),
+                "adj_spec": pct("Spec / EPC", "Grade, EPC band, eaves, fit-out"),
+                "adj_size": pct("Size / quantum", "Quantum allowance or small-unit premium"),
+                "adj_time": pct("Date / time", "Market movement since the deal (growth setting in the sidebar)"),
+                "adj_other": pct("Other", "Asking-rent discount, terms, anything else"),
+                "weight": st.column_config.NumberColumn("Weight", min_value=0.0, max_value=10.0, step=0.5, format="%g",
+                                                        help="Default A = 3, B = 1, C = 0"),
+                "include": st.column_config.CheckboxColumn("Include")})
+        b1, b2 = st.columns([1, 3])
+        if b1.button("↺ Reset to suggestions"):
+            ss.adj_base = {c["ref"]: init_adj(c) for c in comps}
+            ss.adj_ver += 1
+            ss.pop("adj_current", None)
+            st.rerun()
+        b2.caption("Pre-filled figures are **suggestions** from the specification/location heuristics, AI hints, deal age and basis. "
+                   "A Registered Valuer must review every adjustment.")
+    else:
+        edited_adj = adj_df
+adj_current = {}
+for r_ in edited_adj.to_dict("records"):
+    a_ = dict(ss.adj_base.get(r_["ref"], {}))
+    a_.update({k: fnum(r_[k]) for k in calcs.ADJ_KEYS}, weight=fnum(r_["weight"]), include=bool(r_["include"]))
+    adj_current[r_["ref"]] = a_
+ss.adj_current = adj_current
+for c in comps:  # live suggestion text for the detail view and exports
+    if c["ref"] in adj_current:
+        adj_current[c["ref"]]["reasons"] = calcs.suggest_adjustments(subject, c, ss.growth_pa)["reasons"]
+
+rows, za = calcs.analyse(comps, subject, cls, adj_current, disc)
+adopted = calcs.adopted_rent(rows)
+ss._last_adopted = adopted["value"] if adopted else None
+final = (ss.ov_val if ss.ov_on and ss.ov_val > 0 else (adopted["value"] if adopted else 0.0))
+overridden = bool(ss.ov_on and ss.ov_val > 0)
+rent_area = (fnum(subject.get("itza_sqft")) if za else fnum(subject.get("area_sqft"))) or 0.0
+unit = "Zone A £/sq ft" if za else "£/sq ft"
+rationale = calcs.rationale(adopted, rows, subject, "zone_a" if za else "overall", final, overridden)
+flags = list(ss.ai_flags) + derived_flags(rows, za, cls)
+checks = ss.ai_checks or ev.CLASS_CHECKS[cls]
+
+with t_an:
+    if comps:
+        with kpi_box:
             cats = [r["cat"] for r in rows]
-            rg = evidence_range(rows)
-            k1, k2 = st.columns(2)
-            k3, k4 = st.columns(2)
-            k1.markdown(card("Subject size", f"{ext.subject.area_sqft:,.0f} sq ft", ext.subject.ref, "📐", True), unsafe_allow_html=True)
-            k2.markdown(card("Comparables", str(len(rows)), f"A: {cats.count('A')} · B: {cats.count('B')} · C: {cats.count('C')}", "🗂️", True), unsafe_allow_html=True)
-            k3.markdown(card("Net effective range", f"£{rg[0]:.2f}–£{rg[2]:.2f}" if rg else "n/a",
-                             f"Category {rg[3]} evidence, per sq ft" if rg else "No usable evidence", "📊", True), unsafe_allow_html=True)
-            k4.markdown(card("Median net effective", f"£{rg[1]:.2f}" if rg else "n/a", "per sq ft — indicative only", "🎯", True), unsafe_allow_html=True)
-            if rg and rg[3] == "B":
-                note("No Category A evidence: the range is built from Category B comps and needs adjustment before use.", "warn")
+            html(f'<span class="chip solid">🏷️ {esc(cls)}</span><span class="chip">Basis: {"Zone A (ITZA)" if za else "overall £/sq ft"}</span>'
+                 f'<span class="chip">NER: {"discounted at %g%%" % disc if disc else "straight-line to first break"}</span>')
+            k1, k2, k3, k4 = st.columns(4)
+            k1.markdown(card("Subject", f"{fnum(subject.get('area_sqft')):,.0f} sq ft",
+                             f"ITZA {fnum(subject.get('itza_sqft')):,.0f}" if za else (subject.get("description") or "enter on Evidence tab")[:40],
+                             "📐", True), unsafe_allow_html=True)
+            k2.markdown(card("Comparables", str(len(rows)), f"A: {cats.count('A')} · B: {cats.count('B')} · C: {cats.count('C')}", "🗂️", True),
+                        unsafe_allow_html=True)
+            k3.markdown(card("Adjusted range", f"£{adopted['min']:.2f}–£{adopted['max']:.2f}" if adopted else "n/a",
+                             f"{unit}, weighted evidence only" if adopted else "No weighted evidence", "📊", True), unsafe_allow_html=True)
+            k4.markdown(card("Adopted rate", f"£{final:.2f}" if final else "n/a",
+                             ("valuer override" if overridden else f"{unit} · weighted") if final else "—", "🎯", True), unsafe_allow_html=True)
+            if rows and "A" not in cats:
+                note("No Category A evidence: the adopted figure rests on Category B comps and needs careful adjustment.", "warn")
+            if cls == "Retail" and not za:
+                note("No Zone A figures in the evidence, so retail is analysed on overall £/sq ft. Add Zone A rates to switch to ITZA analysis.", "info")
+            if za and not fnum(subject.get("itza_sqft")):
+                note("Zone A analysis: enter the subject's **ITZA** on the Evidence tab (ITZA helper) to get a rent in £ pa.", "warn")
 
-            # ---- evidence mix donut + NER chart
             g1, g2 = st.columns([1, 1.7])
             with g1:
                 with st.container(border=True):
@@ -1025,153 +896,257 @@ with tab2:
                                  ("Cat C · background", cats.count("C"), P["catc"])]))
             with g2:
                 with st.container(border=True):
-                    html('<div class="mini">Net effective £/sq ft by comparable</div>')
-                    pr = [r for r in rows if r["ner_psf"]]
+                    html(f'<div class="mini">Adjusted {esc(unit)} by comparable</div>')
+                    pr = [r for r in rows if r["adjusted"]]
                     if pr:
                         import plotly.graph_objects as go
                         ccol = {"A": P["low"], "B": P["med"], "C": P["catc"]}
+                        used = lambda r: r["include"] and r["weight"] > 0
                         fig = go.Figure(go.Bar(
-                            y=[r["comp"].ref for r in pr][::-1], x=[r["ner_psf"] for r in pr][::-1], orientation="h",
-                            marker=dict(color=[ccol[r["cat"]] for r in pr][::-1], cornerradius=6),
-                            text=[f"£{r['ner_psf']:.2f}" for r in pr][::-1], textposition="outside", cliponaxis=False,
-                            hovertext=[r["comp"].description for r in pr][::-1], hoverinfo="text+x"))
-                        if rg:
-                            fig.add_vline(x=rg[1], line=dict(color=P["navy"], dash="dot", width=2),
-                                          annotation_text=f"Median £{rg[1]:.2f}", annotation_position="top",
-                                          annotation_font=dict(size=11, color=P["navy"]))
-                        fig.update_layout(height=max(190, 36 * len(pr) + 60), margin=dict(l=0, r=40, t=24, b=0),
+                            y=[r["ref"] for r in pr][::-1], x=[r["adjusted"] for r in pr][::-1], orientation="h",
+                            marker=dict(color=[ccol[r["cat"]] if used(r) else P["line"] for r in pr][::-1], cornerradius=6),
+                            text=[f"£{r['adjusted']:.2f}" + ("" if used(r) else " (excl.)") for r in pr][::-1],
+                            textposition="outside", cliponaxis=False,
+                            hovertext=[r["comp"].get("description", "") for r in pr][::-1], hoverinfo="text+x"))
+                        if final:
+                            fig.add_vline(x=final, line=dict(color=P["accent"], dash="dot", width=2), annotation_text=f"Adopted £{final:.2f}",
+                                          annotation_position="top", annotation_font=dict(size=11, color=P["accent"]))
+                        fig.update_layout(height=max(200, 30 * len(pr) + 70), margin=dict(l=0, r=60, t=26, b=0),
                                           paper_bgcolor="rgba(0,0,0,0)", plot_bgcolor="rgba(0,0,0,0)",
                                           font=dict(family="Inter, sans-serif", color=P["ink"], size=12),
                                           xaxis=dict(showgrid=True, gridcolor=P["line"], tickprefix="£", zeroline=False),
-                                          yaxis=dict(showgrid=False), bargap=.35)
+                                          yaxis=dict(showgrid=False), bargap=.3)
                         plot(fig)
                     else:
                         st.caption("No comparables with both area and rent to chart.")
 
-        else:
-            html('<div class="empty"><div class="big">📊</div><b>No analysis yet.</b><br>Run the <b>Category B scout</b> above, or choose a '
-                 '<b>sample comp pack</b> on the left, then <b>Run comparable analysis</b>. You\'ll get RICS Category A/B/C tags, '
-                 'net effective rents, an adjustment matrix and a Registered Valuer checklist.</div>')
+        # ---- adopted rent panel
+        with st.container(border=True):
+            section("Adopted rent", "Weighted adjusted evidence, with a valuer override", "5")
+            a1, a2, a3 = st.columns([1, 1, 1.2])
+            a1.markdown(card("Weighted evidence", f"£{adopted['value']:.2f}" if adopted else "n/a",
+                             f"{unit} · {adopted['n']} comps ({adopted['n_a']} Cat A)" if adopted else "include a comparable", "⚖️"),
+                        unsafe_allow_html=True)
+            with a2:
+                st.toggle("Override adopted rate", key="ov_on", on_change=ov_toggled)
+                if ss.ov_on:
+                    st.number_input(f"Adopted {unit}", 0.0, step=0.25, format="%.2f", key="ov_val")
+            a3.markdown(card("Indicative rent", gbp(final * rent_area) + " pa" if final and rent_area else "n/a",
+                             f"£{final:.2f} × {rent_area:,.0f} sq ft{' ITZA' if za else ''}" if final and rent_area else
+                             "needs the subject area" + (" (ITZA)" if za else ""), "💷", True), unsafe_allow_html=True)
+            html(f'<div class="panel"><div class="ph">Rationale</div><p>{esc(rationale)}</p></div>')
 
-    if res:
+        section("Adjustment matrix", "Comparable → subject. Net effective rent spreads incentives over the term certain to the first break.")
+        html(matrix_html(subject, rows, za))
         st.write("")
-        section("Side-by-side adjustment matrix", "Adj. = direction the comp's rent should move to reflect the subject. "
-                "Net effective = headline less rent-free and capital contributions, spread over the term certain.")
-        html(matrix_html(ext.subject, rows))
-        st.write("")
-
         section("Comparable detail")
         for r in rows:
             c = r["comp"]
-            with st.expander(f"{c.ref} — {c.description}  ·  Cat {r['cat']}"):
+            with st.expander(f"{c['ref']} — {c.get('description', '')}  ·  Cat {r['cat']}  ·  {ev.ORIGINS.get(c.get('origin'), '')}"):
                 html(f'<span class="pill cat-{r["cat"].lower()}">Category {r["cat"]}</span> &nbsp;<small>{esc(r["cat_why"])}</small>')
                 if r["ner_psf"]:
-                    st.markdown(f"- **Headline:** {gbp(c.headline_rent_pa)} pa ({gbp(r['headline_psf'], 2)} /sq ft) over {c.term_years:g} yrs\n"
-                                f"- **Incentives:** {c.rent_free_months:g} months rent-free, {gbp(c.capital_contribution)} contribution\n"
+                    tc = calcs.term_certain(c.get("term_years"), c.get("break_years"))
+                    st.markdown(f"- **Headline:** {gbp(fnum(c.get('headline_rent_pa')))} pa ({gbp(r['headline_psf'], 2)} /sq ft); "
+                                f"term {fnum(c.get('term_years')):g} yrs, term certain {tc:g} yrs\n"
+                                f"- **Incentives:** {fnum(c.get('rent_free_months')):g} months rent-free, "
+                                f"{gbp(fnum(c.get('capital_contribution')))} contribution\n"
                                 f"- **Net effective:** {gbp(r['ner_pa'])} pa ({gbp(r['ner_psf'], 2)} /sq ft)"
-                                + (f"\n- **Zone A:** {gbp(c.zone_a_psf, 2)} /sq ft" if c.zone_a_psf else ""))
-                if c.notes: st.markdown(f"- **Notes:** {c.notes}")
-                for a in r["alerts"]: st.markdown(f"⚠️ {a}")
-
+                                + (f"\n- **Zone A:** {gbp(fnum(c.get('zone_a_psf')), 2)} headline → {gbp(r['zone_a_ner'], 2)} net effective"
+                                   if r["zone_a_ner"] else ""))
+                st.markdown(f"- **Suggestion basis:** {r.get('reasons') or '—'}")
+                if c.get("source"):
+                    st.markdown(f"- **Source:** {c['source']}")
+                if c.get("notes"):
+                    st.markdown(f"- **Notes:** {c['notes']}")
+                for a in r["alerts"]:
+                    st.markdown(f"⚠️ {a}")
         f1, f2 = st.columns(2)
-        if ext.market_flags:
-            f1.markdown(f'<div class="panel"><div class="ph">🚩 {esc(rcls)} market flags</div><ul class="checks flags">'
-                        + "".join(f"<li>{esc(x)}</li>" for x in ext.market_flags) + "</ul></div>", unsafe_allow_html=True)
-        (f2 if ext.market_flags else f1).markdown(
-            '<div class="panel"><div class="ph">✅ Registered Valuer checklist</div><ul class="checks">'
-            + "".join(f"<li>{esc(q)}</li>" for q in (ext.verification_questions or CLASS_CHECKS[rcls])) + "</ul></div>", unsafe_allow_html=True)
+        f1.markdown(f'<div class="panel"><div class="ph">🚩 {esc(cls)} market & evidence flags</div><ul class="checks flags">'
+                    + "".join(f"<li>{esc(x)}</li>" for x in flags or ["No flags raised."]) + "</ul></div>", unsafe_allow_html=True)
+        f2.markdown('<div class="panel"><div class="ph">✅ Registered Valuer checklist</div><ul class="checks">'
+                    + "".join(f"<li>{esc(q)}</li>" for q in checks) + "</ul></div>", unsafe_allow_html=True)
         note(RICS_REMINDER, "warn")
 
-        parts = ["# COMPARABLE EVIDENCE — APPRAISAL PREP NOTE", f"**Generated:** {datetime.now():%d %B %Y, %H:%M}", ""]
-        parts += [comp_markdown(ext, rows, rcls, res["engine"]), ""]
-        _sc = st.session_state.get("scout")
-        if _sc and _sc.get("live") and _sc.get("links"):
-            parts += ["### Public Listing Sources (Category B — quoting evidence)"] + [f"- [{t}]({u})" for t, u in _sc["links"][:10]] + [""]
-        parts += ["---", RICS_REMINDER]
-        st.download_button("📥 Download combined valuation prep note (.md)", "\n".join(parts), "Comparable_Evidence_Note.md",
-                           "text/markdown", width="stretch")
+# ---- push the adopted rent into the calculators when it changes (user can still edit them)
+if final and rent_area:
+    push = (round(final, 4), round(rent_area, 2))
+    if ss.last_push != push:
+        ss.k_hr = round(final * rent_area, 2)
+        ss.k_ar = float(rent_area)
+        ss.k_rf, ss.k_cap, ss.k_br = 0.0, 0.0, 0.0
+        ss.k_nr = round(final * rent_area, 2)
+        ss.last_push = push
 
-    # ---- calculators ----------------------------------------------------------
-    st.write("")
-    section("Calculators", "Deterministic arithmetic — no AI", "∑")
+# =========================================================
+# TAB 3 — CALCULATORS
+# =========================================================
+with t_calc:
+    if final and rent_area:
+        note(f"Prefilled from the adopted rent: **£{final:.2f} {unit} × {rent_area:,.0f} sq ft = {gbp(final * rent_area)} pa**. "
+             "Edit any input to test alternatives.", "info")
     cc1, cc2, cc3 = st.columns(3, gap="medium")
     with cc1:
         with st.container(border=True):
             html('<div class="sec"><div class="tt" style="font-size:.95rem">💷 Net effective rent</div></div>')
             a1, a2 = st.columns(2)
-            hr = a1.number_input("Headline rent (£ pa)", 0.0, value=100000.0, step=1000.0, key="k_hr")
-            ar = a2.number_input("Floor area (sq ft)", 1.0, value=5000.0, step=100.0, key="k_ar")
-            tm = a1.number_input("Term to break (yrs)", 0.0, value=5.0, step=0.5, key="k_tm")
-            rfm = a2.number_input("Rent-free (months)", 0.0, value=6.0, step=1.0, key="k_rf")
-            cap_ = a1.number_input("Capital contribution (£)", 0.0, value=0.0, step=1000.0, key="k_cap")
-            n_ = net_effective_pa(hr, tm, rfm, cap_)
-            html(card("Net effective rent", f"{gbp(n_ / ar, 2)}/sq ft",
-                      f"{gbp(n_)} pa · headline {gbp(hr / ar, 2)}/sq ft · {(1 - n_ / hr) * 100 if hr else 0:.1f}% leakage", accent=True))
+            a1.number_input("Headline rent (£ pa)", 0.0, step=1000.0, key="k_hr")
+            a2.number_input("Area (sq ft)", 1.0, step=100.0, key="k_ar")
+            a1.number_input("Term (yrs)", 0.0, step=0.5, key="k_tm")
+            a2.number_input("First break (yr, 0 = none)", 0.0, step=0.5, key="k_br")
+            a1.number_input("Rent-free (months)", 0.0, step=1.0, key="k_rf")
+            a2.number_input("Capital contribution (£)", 0.0, step=1000.0, key="k_cap")
+            n_ = calcs.net_effective(ss.k_hr, ss.k_tm, ss.k_br, ss.k_rf, ss.k_cap, disc)
+            tc_ = calcs.term_certain(ss.k_tm, ss.k_br)
+            html(card("Net effective rent", f"{gbp(n_ / ss.k_ar, 2)}/sq ft",
+                      f"{gbp(n_)} pa · headline {gbp(ss.k_hr / ss.k_ar, 2)}/sq ft · "
+                      f"{(1 - n_ / ss.k_hr) * 100 if ss.k_hr else 0:.1f}% leakage over {tc_:g} yrs certain", accent=True))
+            if final and rent_area and tc_ > 0 and (ss.k_rf or ss.k_cap):
+                need = (final * rent_area * tc_ + ss.k_cap) / max(tc_ - min(ss.k_rf / 12, tc_), 1e-9)
+                st.caption(f"To deliver the adopted £{final:.2f} {unit} net effective with these incentives, the headline rent "
+                           f"would need to be about **{gbp(need)} pa ({gbp(need / rent_area, 2)}/sq ft)** (straight-line).")
     with cc2:
         with st.container(border=True):
             html('<div class="sec"><div class="tt" style="font-size:.95rem">📈 Yield & capital value</div></div>')
             b1, b2 = st.columns(2)
-            nr = b1.number_input("Net rent (£ pa)", 0.0, value=100000.0, step=1000.0, key="k_nr")
-            ny = b2.number_input("Net initial yield (%)", 0.1, value=7.5, step=0.25, key="k_ny")
-            pc = b1.number_input("Purchaser's costs (%)", 0.0, value=6.8, step=0.1, key="k_pc")
-            cx = b2.number_input("Capex deduction (£)", 0.0, value=0.0, step=5000.0, key="k_cx")
-            gross = nr / (ny / 100)
-            val = gross / (1 + pc / 100) - cx
+            b1.number_input("Net rent (£ pa)", 0.0, step=1000.0, key="k_nr")
+            b2.number_input("Net initial yield (%)", 0.1, step=0.25, key="k_ny")
+            b1.number_input("Purchaser's costs (%)", 0.0, step=0.1, key="k_pc")
+            b2.number_input("Capex deduction (£)", 0.0, step=5000.0, key="k_cx")
+            gross = ss.k_nr / (ss.k_ny / 100)
+            val = gross / (1 + ss.k_pc / 100) - ss.k_cx
             html(card("Net value after costs & capex", gbp(val), f"Gross value before costs {gbp(gross)}", accent=True))
-            st.caption("Illustrative arithmetic: yield evidence must come from comparable investment sales.")
+            st.caption("Illustrative arithmetic: yield evidence must come from comparable investment sales. "
+                       "Purchaser's costs also feed the residential and residual helpers.")
     with cc3:
         with st.container(border=True):
             html(f'<div class="sec"><div class="tt" style="font-size:.95rem">🧩 Asset-class helper</div></div><span class="chip solid">{esc(cls)}</span>')
+            pcf = 1 + ss.k_pc / 100
             if cls == "Retail":
                 r1, r2 = st.columns(2)
-                rent_ = r1.number_input("Rent (£ pa)", 0.0, value=40000.0, step=1000.0, key="k_rr")
-                nav = r2.number_input("NAV (£)", 0.0, value=35000.0, step=1000.0, key="k_nav")
-                pp = r1.number_input("Poundage (p in £) — LPS", 0.0, value=58.0, step=1.0, key="k_pp")
-                sc = r2.number_input("Service charge (£ pa)", 0.0, value=3000.0, step=500.0, key="k_sc")
-                to = r1.number_input("Tenant turnover (£ pa)", 0.0, value=350000.0, step=10000.0, key="k_to")
-                rates = nav * pp / 100
-                ocr = (rent_ + rates + sc) / to * 100 if to else 0
-                html(card("Occupancy cost", f"{ocr:.1f}% of turnover", f"Rates {gbp(rates)} pa · total {gbp(rent_ + rates + sc)} pa", accent=True))
-                st.caption("Poundage is illustrative — obtain current figures from LPS. Benchmark occupancy cost by trade; high ratios signal affordability risk.")
+                r1.number_input("Rent (£ pa)", 0.0, step=1000.0, key="k_rr")
+                r2.number_input("NAV (£)", 0.0, step=1000.0, key="k_nav")
+                r1.number_input("Poundage (p in £) — LPS", 0.0, step=1.0, key="k_pp")
+                r2.number_input("Service charge (£ pa)", 0.0, step=500.0, key="k_sc")
+                r1.number_input("Tenant turnover (£ pa)", 0.0, step=10000.0, key="k_to")
+                rates = ss.k_nav * ss.k_pp / 100
+                occ = ss.k_rr + rates + ss.k_sc
+                html(card("Occupancy cost", f"{occ / ss.k_to * 100 if ss.k_to else 0:.1f}% of turnover",
+                          f"Rates {gbp(rates)} pa · total {gbp(occ)} pa", accent=True))
+                st.caption("Poundage is illustrative — obtain current figures from LPS. The ITZA helper is on the Evidence tab.")
             elif cls == "Office":
                 o1, o2 = st.columns(2)
-                orent = o1.number_input("Headline rent (£ pa)", 0.0, value=99750.0, step=1000.0, key="k_or")
-                oar = o2.number_input("Area (sq ft)", 1.0, value=4200.0, step=100.0, key="k_oa")
-                spc = o1.number_input("Car spaces included", 0, value=2, key="k_sp")
-                spr = o2.number_input("Value per space (£ pa)", 0.0, value=1500.0, step=100.0, key="k_spr")
-                html(card("Office-only rent", f"{gbp((orent - spc * spr) / oar, 2)}/sq ft", f"All-in {gbp(orent / oar, 2)}/sq ft", accent=True))
+                o1.number_input("Headline rent (£ pa)", 0.0, step=1000.0, key="k_or")
+                o2.number_input("Area (sq ft)", 1.0, step=100.0, key="k_oa")
+                o1.number_input("Car spaces included", 0, key="k_sp")
+                o2.number_input("Value per space (£ pa)", 0.0, step=100.0, key="k_spr")
+                html(card("Office-only rent", f"{gbp((ss.k_or - ss.k_sp * ss.k_spr) / ss.k_oa, 2)}/sq ft",
+                          f"All-in {gbp(ss.k_or / ss.k_oa, 2)}/sq ft", accent=True))
             elif cls == "Residential & Development Land":
                 st.markdown("**Gross-to-net yield (multi-unit)**")
                 g1_, g2_ = st.columns(2)
-                price = g1_.number_input("Price (£)", 1.0, value=2000000.0, step=50000.0, key="k_pr")
-                grent = g2_.number_input("Gross rent (£ pa)", 0.0, value=150000.0, step=1000.0, key="k_gr")
-                leak = g1_.number_input("Leakage (% of gross)", 0.0, value=22.0, step=1.0, key="k_lk",
-                                        help="Voids + management + repairs + insurance")
-                net_ = grent * (1 - leak / 100)
-                html(card("Net yield", f"{net_ / price / (1.068) * 100:.2f}%",
-                          f"Gross {grent / price * 100:.2f}% · after {leak:.0f}% leakage and 6.8% costs", accent=True))
+                g1_.number_input("Price (£)", 1.0, step=50000.0, key="k_pr")
+                g2_.number_input("Gross rent (£ pa)", 0.0, step=1000.0, key="k_gr")
+                g1_.number_input("Leakage (% of gross)", 0.0, step=1.0, key="k_lk", help="Voids + management + repairs + insurance")
+                net_ = ss.k_gr * (1 - ss.k_lk / 100)
+                html(card("Net yield", f"{net_ / (ss.k_pr * pcf) * 100:.2f}%",
+                          f"Gross {ss.k_gr / ss.k_pr * 100:.2f}% · after {ss.k_lk:.0f}% leakage and {ss.k_pc:g}% purchaser's costs", accent=True))
                 st.markdown("**Residual land value**")
                 s1, s2 = st.columns(2)
-                gdv = s1.number_input("GDV (£)", 0.0, value=12000000.0, step=100000.0, key="k_gdv")
-                bc = s2.number_input("Build cost (£)", 0.0, value=7000000.0, step=100000.0, key="k_bc")
-                fees = s1.number_input("Fees + contingency (%)", 0.0, value=12.0, step=0.5, key="k_fee")
-                fin = s2.number_input("Finance (% of costs)", 0.0, value=7.0, step=0.5, key="k_fin")
-                prof = s1.number_input("Profit (% of GDV)", 0.0, value=17.5, step=0.5, key="k_prof")
-                ab = s2.number_input("Abnormals / NI Water / S76 (£)", 0.0, value=250000.0, step=10000.0, key="k_ab")
-                costs = bc * (1 + fees / 100) + ab
-                resid = (gdv * 0.98 - gdv * prof / 100 - costs * (1 + fin / 100)) / 1.068
-                html(card("Indicative residual land value", gbp(resid), "Assumes 2% sales costs and 6.8% acquisition costs", accent=True))
+                s1.number_input("GDV (£)", 0.0, step=100000.0, key="k_gdv")
+                s2.number_input("Build cost (£)", 0.0, step=100000.0, key="k_bc")
+                s1.number_input("Fees + contingency (%)", 0.0, step=0.5, key="k_fee")
+                s2.number_input("Finance (% of costs)", 0.0, step=0.5, key="k_fin")
+                s1.number_input("Profit (% of GDV)", 0.0, step=0.5, key="k_prof")
+                s2.number_input("Abnormals / NI Water / S76 (£)", 0.0, step=10000.0, key="k_ab")
+                costs = ss.k_bc * (1 + ss.k_fee / 100) + ss.k_ab
+                resid = (ss.k_gdv * 0.98 - ss.k_gdv * ss.k_prof / 100 - costs * (1 + ss.k_fin / 100)) / pcf
+                html(card("Indicative residual land value", gbp(resid),
+                          f"Assumes 2% sales costs; land acquisition costs {ss.k_pc:g}% (purchaser's costs)", accent=True))
             else:
                 i1, i2 = st.columns(2)
-                bld = i1.number_input("Building (sq ft)", 1.0, value=25000.0, step=500.0, key="k_bld")
-                site = i2.number_input("Site (sq ft)", 1.0, value=62500.0, step=500.0, key="k_site")
-                html(card("Site cover", f"{bld / site * 100:.0f}%", f"Yard-to-building ratio {max(site - bld, 0) / bld:.2f}:1", accent=True))
+                i1.number_input("Building (sq ft)", 1.0, step=500.0, key="k_bld")
+                i2.number_input("Site (sq ft)", 1.0, step=500.0, key="k_site")
+                html(card("Site cover", f"{ss.k_bld / ss.k_site * 100:.0f}%",
+                          f"Yard-to-building ratio {max(ss.k_site - ss.k_bld, 0) / ss.k_bld:.2f}:1", accent=True))
                 st.markdown("**Profits method (FMOP)**")
                 f1_, f2_ = st.columns(2)
-                fm = f1_.number_input("FMOP EBITDA (£ pa)", 0.0, value=400000.0, step=10000.0, key="k_fm")
-                opr = f2_.number_input("Operator's return (£ pa)", 0.0, value=150000.0, step=10000.0, key="k_op")
-                yl = f1_.number_input("Yield (%)", 0.1, value=8.0, step=0.25, key="k_yl")
-                div = max(fm - opr, 0)
-                html(card("Capital value (profits)", gbp(div / (yl / 100)),
-                          f"Divisible balance {gbp(div)} pa · rent cover {fm / div if div else 0:.2f}x", accent=True))
+                f1_.number_input("FMOP EBITDA (£ pa)", 0.0, step=10000.0, key="k_fm")
+                f2_.number_input("Operator's return (£ pa)", 0.0, step=10000.0, key="k_op")
+                f1_.number_input("Yield (%)", 0.1, step=0.25, key="k_yl")
+                div = max(ss.k_fm - ss.k_op, 0)
+                html(card("Capital value (profits)", gbp(div / (ss.k_yl / 100)),
+                          f"Divisible balance {gbp(div)} pa · rent cover {ss.k_fm / div if div else 0:.2f}x", accent=True))
                 st.caption("Profits method inputs must come from verified trading accounts (3 years) and an assessment of the operator's return.")
+
+# =========================================================
+# TAB 4 — EXPORT & SAVE
+# =========================================================
+with t_out:
+    o1, o2 = st.columns([1.3, 1], gap="large")
+    with o1:
+        with st.container(border=True):
+            section("Export the analysis", "Word note for the file, Excel schedule with live formulas", "6")
+            st.toggle("Anonymise confidential comps in exports", key="anonymise",
+                      help="Addresses generalised to street/area; occupier and notes removed for comps ticked Confidential.")
+            n_conf = sum(1 for c in comps if c.get("confidential"))
+            st.caption(f"{n_conf} comparable(s) flagged confidential." + (" They will be anonymised." if n_conf and ss.anonymise else ""))
+            if not comps:
+                st.caption("Add evidence first — exports need at least one comparable.")
+            else:
+                report = ex.build_report(subject=subject, rows=rows, metric="zone_a" if za else "overall", adopted=adopted,
+                                         adopted_value=final, overridden=overridden, rationale=rationale, asset_class=cls,
+                                         flags=flags, checks=checks, settings=dict(growth_pa=ss.growth_pa, discount_rate=disc),
+                                         anonymise=ss.anonymise)
+                stamp = datetime.now().strftime("%Y%m%d")
+                try:
+                    st.download_button("📄 Word — Comparable Evidence Schedule & Rental Analysis (.docx)", ex.build_docx(report),
+                                       f"Comparable_Evidence_Schedule_{stamp}.docx",
+                                       "application/vnd.openxmlformats-officedocument.wordprocessingml.document", width="stretch")
+                    st.download_button("📊 Excel — comp schedule with live formulas (.xlsx)", ex.build_xlsx(report),
+                                       f"Comp_Schedule_{stamp}.xlsx",
+                                       "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", width="stretch")
+                except Exception as e:  # noqa: BLE001 — never show a stack trace in the demo
+                    st.error(f"Couldn't build the export ({type(e).__name__}). Check the grid for unusual values and try again.")
+                if report["synthetic"]:
+                    st.caption("Exports are marked as containing SYNTHETIC demonstration data.")
+    with o2:
+        with st.container(border=True):
+            section("Save / load job", "Subject, comps, adjustments, asset class and adopted rent as a JSON file", "7")
+            job_json = ev.job_to_json(subject_raw, comps, {r: {k: v for k, v in a.items() if k != "reasons"} for r, a in adj_current.items()},
+                                      cls, ss.ov_val if overridden else None,
+                                      dict(growth_pa=ss.growth_pa, discount_on=ss.discount_on, discount_rate=ss.discount_rate,
+                                           anonymise=ss.anonymise))
+            st.download_button("💾 Save job (.json)", job_json, f"comparable_job_{datetime.now():%Y%m%d_%H%M}.json",
+                               "application/json", width="stretch", disabled=not comps)
+            jf = st.file_uploader("Load a saved job", type=["json"], key=f"job_up_{ss.get('job_ver', 0)}")
+
+            def load_job():
+                f = ss.get(f"job_up_{ss.get('job_ver', 0)}")
+                try:
+                    job = ev.job_from_json(f.getvalue().decode("utf-8"))
+                except Exception as e:  # noqa: BLE001
+                    ss.job_error = str(e) if isinstance(e, ValueError) and "json" not in str(e).lower() else \
+                        "That file isn't a readable saved job."
+                    return
+                set_subject(job["subject"])
+                set_comps(job["comps"])
+                ss.adj_base = {c["ref"]: dict(desc=c["description"], reasons="",
+                                              **{k: fnum(job["adjustments"].get(c["ref"], {}).get(k)) for k in calcs.ADJ_KEYS},
+                                              weight=fnum(job["adjustments"].get(c["ref"], {}).get("weight")),
+                                              include=bool(job["adjustments"].get(c["ref"], {}).get("include", True)))
+                               for c in job["comps"] if c["ref"] in job["adjustments"]}
+                ss.adj_refs = None  # rebuild, keeping these values for matching comps
+                ss.adj_current = ss.adj_base
+                ss.asset_class = job["asset_class"]
+                ss.ov_on = job["adopted_override"] is not None
+                ss.ov_val = fnum(job["adopted_override"])
+                for k in ("growth_pa", "discount_on", "discount_rate", "anonymise"):
+                    if k in job["settings"]:
+                        ss[k] = job["settings"][k]
+                ss.job_ver = ss.get("job_ver", 0) + 1
+                ss.flash = f"Loaded saved job: {len(job['comps'])} comparables."
+
+            st.button("📂 Load job", width="stretch", disabled=jf is None, on_click=load_job)
+            if ss.get("job_error"):
+                st.error(ss.pop("job_error"))
+    note(RICS_REMINDER, "warn")

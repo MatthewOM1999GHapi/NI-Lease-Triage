@@ -95,13 +95,22 @@ def records(df: pd.DataFrame) -> list[dict]:
     return out
 
 
-def subject_record(df: pd.DataFrame) -> dict:
+def subject_raw(df: pd.DataFrame) -> dict:
+    """The subject exactly as entered (for saving and re-editing)."""
     if df is None or df.empty:
         return blank_subject()
     r = df.iloc[0].to_dict()
-    s = blank_subject(**{k: ("" if (isinstance(v, float) and v != v) else v) for k, v in r.items()})
+    s = blank_subject(**{k: ("" if v is None or (isinstance(v, float) and v != v) else v) for k, v in r.items()})
     for k in ("area_sqft", "itza_sqft", "eaves_m"):
         s[k] = fnum(s[k])
+    for k in ("ref", "description", "epc", "notes"):
+        s[k] = str(s[k] or "")
+    return s
+
+
+def subject_record(df: pd.DataFrame) -> dict:
+    """The subject for analysis: EPC / eaves folded into the notes so the heuristics can read them."""
+    s = subject_raw(df)
     # EPC / eaves feed the adjustment heuristics through the notes text
     extra = []
     if s["epc"] and not re.search(r"epc", s["notes"], re.I):
