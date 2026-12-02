@@ -9,7 +9,7 @@ from typing import Literal
 import streamlit as st
 from pydantic import BaseModel, Field
 
-st.set_page_config(page_title="Valuation Prep Workspace", page_icon="🏢", layout="wide")
+st.set_page_config(page_title="Comparable Evidence Workspace", page_icon="🏢", layout="wide")
 
 # =========================================================
 # DESIGN SYSTEM — every colour is a token on :root, so the brand palette
@@ -119,25 +119,6 @@ header[data-testid="stHeader"]{background:transparent}
 .chip.solid{background:rgba(226,0,26,.06);border-color:rgba(226,0,26,.28);color:var(--accent2)}
 a.chip:hover{border-color:var(--accent);color:var(--accent)}
 
-/* ---------- strengths vs risks board ---------- */
-.colh{display:flex;align-items:center;justify-content:space-between;padding:.6rem .85rem;border-radius:12px;margin-bottom:.6rem;font-weight:800;font-size:.88rem}
-.colh.good{background:rgba(34,160,107,.1);color:var(--low)}
-.colh.bad{background:rgba(224,79,58,.09);color:var(--high)}
-.colh .ct{background:#fff;border-radius:999px;padding:.05rem .55rem;font-size:.75rem}
-.clause{background:var(--card);border:1px solid var(--line);border-left:4px solid var(--line);border-radius:14px;padding:.85rem .95rem;margin-bottom:.65rem;box-shadow:var(--shadow);color:var(--ink)}
-.clause.high{border-left-color:var(--high)} .clause.medium{border-left-color:var(--med)} .clause.low,.clause.strength{border-left-color:var(--low)}
-.clause .hd{display:flex;align-items:center;justify-content:space-between;gap:.5rem;margin-bottom:.45rem;flex-wrap:wrap}
-.clause .cat{font-weight:800;font-size:.86rem}
-.clause blockquote{margin:.25rem 0 .45rem;padding:.45rem .7rem;border-left:3px solid var(--line);background:#F7F9FC;border-radius:0 8px 8px 0;font-size:.8rem;font-style:italic;color:#3A475C}
-.clause .vb{font-size:.7rem;font-weight:700}
-.clause .vb.ok{color:var(--low)} .clause .vb.no{color:#C2770C}
-.clause .lbl{font-size:.66rem;text-transform:uppercase;letter-spacing:.08em;color:var(--muted);font-weight:800;margin-top:.4rem}
-.clause p{margin:.1rem 0 0;font-size:.83rem;line-height:1.45}
-.clause details{margin-top:.45rem;font-size:.82rem}
-.clause ul.why{margin:.1rem 0 0;padding-left:1.1rem;font-size:.84rem;line-height:1.45}
-.clause ul.why li{margin:.15rem 0}
-.clause ul.why li::marker{color:var(--low)}
-.clause summary{cursor:pointer;font-weight:700;color:var(--accent);font-size:.78rem}
 .legend{display:flex;flex-direction:column;gap:.35rem;font-size:.82rem;color:var(--ink);margin-top:.4rem}
 .mini{font-weight:800;font-size:.7rem;letter-spacing:.08em;text-transform:uppercase;color:var(--muted)}
 .legend div{display:flex;align-items:center;gap:.5rem}
@@ -179,10 +160,6 @@ RICS_REMINDER = (
     "**RICS Registered Valuer Verification Required:** this is an automated preliminary triage. All evidence, "
     "measurements, figures and legal interpretations must be verified against source documents and reviewed by a "
     "RICS Registered Valuer before use in any valuation or appraisal, in line with the RICS Red Book (Global Standards)."
-)
-CAUTION = (
-    "DRAFT TRIAGE ONLY — requires physical inspection, full title/lease verification, "
-    "and RICS Registered Valuer sign-off before adoption in any valuation."
 )
 
 
@@ -314,318 +291,7 @@ def redact_sensitive_entities(text: str):
 
 
 # =========================================================
-# TAB 1 — LEASE RISK TRIAGE
-# =========================================================
-Category = Literal[
-    "Term & Break Options", "Rent Review Mechanism", "Repairing Obligations",
-    "Service Charge & Caps", "Alienation & User Clause", "Incentives & Side Letters",
-]
-
-
-class ClauseRisk(BaseModel):
-    category: Category
-    risk_level: Literal["High", "Medium", "Low"]
-    source_quote: str = Field(description="Exact verbatim snippet from the input text, or 'Not stated in extract'")
-    valuation_impact: str = Field(description="How this affects ERV, net operating income, WAULT, capex deductions, or yield")
-    surveyor_verification_question: str = Field(description="Specific due-diligence question a chartered surveyor must verify")
-
-
-class LeaseStrength(BaseModel):
-    category: Category
-    source_quote: str = Field(description="Exact verbatim snippet from the input text that evidences the favourable term")
-    why_favourable: str = Field(description="Why this term supports income security, value or liquidity for an investor/landlord")
-
-
-class LeaseTriageReport(BaseModel):
-    sector_detected: str
-    headline_summary: str
-    wault_and_income_note: str
-    net_effective_rent_note: str
-    strengths: list[LeaseStrength] = Field(description="Favourable / investor-positive lease terms evidenced in the text")
-    risk_items: list[ClauseRisk]
-    overall_valuation_caution: str
-
-
-SECTORS = ["Industrial / Logistics", "City Centre Office", "High Street Retail", "Mixed-Use / Investment"]
-PLACEHOLDER = "Select a sample NI lease extract..."
-SAMPLE_LEASES = {
-    PLACEHOLDER: ("", SECTORS[0]),
-    "Sample 1: Belfast Industrial Unit (Duncrue / Mallusk)": (
-        """HEADS OF TERMS & LEASE EXTRACT - UNIT 4, DUNCRUE INDUSTRIAL ESTATE, BELFAST BT3 9BP
-Landlord: Lagan Harbour Developments Ltd
-Tenant: Ulster Freight & Logistics (NI) Ltd
-Demise: Detached warehouse of 18,500 sq ft GIA with concrete service yard.
-Term: 10 years from 1 May 2024, governed by the Business Tenancies (Northern Ireland) Order 1996.
-Break Option: Tenant-only option to determine on 1 May 2027 (Year 3) upon giving not less than 6 months' prior written notice, conditional upon payment of principal rent up to the break date and delivery of vacant possession. No break penalty payable.
-Passing Rent: £129,500 per annum exclusive (£7.00 per sq ft), payable quarterly in advance.
-Rent Review: Upward-only open market rent review at Year 5 (1 May 2029), assuming a willing landlord and willing tenant on a 5-year term, disregarding tenant's voluntary fit-out works.
-Repairing Liability: Full Repairing and Insuring (FRI), save that the Tenant's obligation to put and keep the roof cladding and structural steelwork in repair shall be limited by reference to a photographic Schedule of Condition dated April 2024 (which notes extensive cut-edge corrosion to the south roof slope).
-Alienation: Assignment of whole permitted with Landlord's consent (not to be unreasonably withheld), subject to an Authorised Guarantee Agreement (AGA). Subletting of part prohibited.""",
-        "Industrial / Logistics",
-    ),
-    "Sample 2: Belfast City Centre Office Suite (Linen Quarter)": (
-        """LEASE & SIDE LETTER SUMMARY - 3RD FLOOR, DONEGALL SQUARE EAST, BELFAST BT1 5HD
-Landlord: Clarendon Commercial Properties PLC
-Tenant: FinTech Advisory Solutions UK Ltd
-Demise: 6,200 sq ft NIA Grade A open-plan office suite plus 4 basement car spaces.
-Term: 5 years from 1 September 2025.
-Passing Rent: Headline rent of £142,600 per annum (£23.00 per sq ft).
-Side Letter Concession: By a personal side letter dated 28 August 2025, the Landlord granted the Tenant a 12-month rent-free period from term commencement, plus a £31,000 capital contribution toward partitioning works.
-Rent Review: None during the 5-year term.
-Service Charge: Tenant pays a fair proportion (18.4%) of building running costs, subject to an all-inclusive Service Charge Cap of £4.50 per sq ft per annum (£27,900), indexed annually to CPI capped at 3%. Note: Current building service charge budget is running at £6.15 per sq ft due to lift modernization and M&E energy costs.
-User Clause: Restricted strictly to Class B1(a) financial and professional services offices.""",
-        "City Centre Office",
-    ),
-    "Sample 3: High Street Retail Unit (Lisburn Road, Belfast)": (
-        """EXTRACT OF LEASE - 412 LISBURN ROAD, BELFAST BT9 6GN
-Landlord: Malone Retail Investments Ltd
-Tenant: Artisan Roastery & Bakery (Belfast) Ltd
-Demise: Ground floor retail unit (1,450 sq ft) and basement storage (400 sq ft).
-Term: 15 years from 1 January 2021.
-Passing Rent: £42,000 per annum exclusive.
-Rent Review: 5-yearly upward-only open market rent review (next review 1 January 2026). Hypothetical lease assumptions require the unit to be valued as fully fitted-out for high-end cafe/bakery use including extraction plant installed by the Tenant at a cost of £65,000.
-User Clause: Use permitted solely as an artisan coffee shop and bakery; general Class A1 retail use is expressly prohibited without Landlord's absolute discretion.
-Repair & Insurance: Internal repairing only for the Tenant; Landlord responsible for structure and exterior, with no mechanism in the lease to recover structural roof repairs via service charge.""",
-        "High Street Retail",
-    ),
-}
-LEVEL_ORDER = {"High": 0, "Medium": 1, "Low": 2}
-
-
-def _parse_date(s: str):
-    try:
-        return datetime.strptime(" ".join(s.split()), "%d %B %Y")
-    except ValueError:
-        return None
-
-
-def _money(s: str) -> float:
-    return float(s.replace(",", ""))
-
-
-def wault_figures(text: str):
-    """Numeric term data shared by the WAULT note and the KPI cards. None if the term can't be read."""
-    m = re.search(r"Term:\s*(\d+)\s*years?\s*from\s*(\d{1,2}\s+[A-Za-z]+\s+\d{4})", text, re.I)
-    if not m:
-        return None
-    years, start = int(m.group(1)), _parse_date(m.group(2))
-    if not start:
-        return dict(years=years, start=None)
-    expiry, now = start.replace(year=start.year + years), datetime.now()
-    b = re.search(r"(?:break|determine)[^\n]*?\bon\s+(\d{1,2}\s+[A-Za-z]+\s+\d{4})", text, re.I)
-    brk = _parse_date(b.group(1)) if b else None
-    return dict(years=years, start=start, expiry=expiry, unexpired=max((expiry - now).days / 365.25, 0),
-                brk=brk, to_break=(brk - now).days / 365.25 if brk else None)
-
-
-def _wault_note(text: str) -> str:
-    w = wault_figures(text)
-    if w is None:
-        return "Could not extract the term from this text. Confirm commencement, expiry and any breaks before relying on a WAULT figure."
-    years, start = w["years"], w["start"]
-    if not start:
-        return f"Term of {years} years identified but the start date could not be read — verify manually."
-    note = f"Term of {years} years from {start:%d %B %Y} expires {w['expiry']:%d %B %Y} (c. {w['unexpired']:.1f} years unexpired from today)."
-    brk, tb = w["brk"], w["to_break"]
-    if brk:
-        note += (f" A break on {brk:%d %B %Y} cuts the income-secure period to c. {tb:.1f} years: WAULT to break, not expiry, is the prudent basis."
-                 if tb > 0 else f" A break date of {brk:%d %B %Y} appears to have passed — confirm whether it was exercised or lapsed.")
-    return note
-
-
-def ner_figures(text: str):
-    """Headline vs net effective rent from the lease text. None if no incentives or figures can't be read."""
-    rent = re.search(r"(?:Passing Rent|Headline rent|Rent)[^£\n]*£\s*([\d,]+)", text, re.I)
-    term = re.search(r"Term:\s*(\d+)\s*years?", text, re.I)
-    free = re.search(r"(\d+)[- ]month rent[- ]free", text, re.I)
-    cap = re.search(r"£\s*([\d,]+)\s*capital contribution", text, re.I)
-    if not (free or cap):
-        return dict(status="none")
-    if not (rent and term):
-        return dict(status="unreadable")
-    r, n = _money(rent.group(1)), int(term.group(1))
-    f = int(free.group(1)) if free else 0
-    c = _money(cap.group(1)) if cap else 0
-    ner = (r * (n - f / 12) - c) / n
-    return dict(status="ok", rent=r, term=n, free=f, cap=c, ner=ner, pct=(1 - ner / r) * 100)
-
-
-def _ner_note(text: str) -> str:
-    d = ner_figures(text)
-    if d["status"] == "none":
-        return "No rent-free period or capital contribution identified in the extract. Confirm there is no separate side letter or agreement for lease."
-    if d["status"] == "unreadable":
-        return "Incentives identified but headline rent or term could not be extracted — calculate net effective rent manually."
-    r, n, f, c, ner = d["rent"], d["term"], d["free"], d["cap"], d["ner"]
-    return (f"Headline rent £{r:,.0f} pa. After a {f}-month rent-free and £{c:,.0f} capital contribution spread over {n} years, "
-            f"net effective rent is c. £{ner:,.0f} pa ({(1 - ner / r) * 100:.0f}% below headline). Valuing at headline without adjustment would overstate value.")
-
-
-def _lease_rules(text: str):
-    def brk(l): return "High" if re.search(r"tenant", l, re.I) else "Medium"
-
-    def review(l):
-        if re.search(r"fully fitted|installed by the tenant", l, re.I) and not re.search(r"disregard", l, re.I):
-            return "High"
-        if re.search(r"\bnone\b|no rent review", l, re.I):
-            return "Medium"
-        if re.search(r"upward[- ]only", l, re.I) and not re.search(r"assum|disregard", l, re.I):
-            return "Low"
-        return "Medium"
-
-    def sc(l):
-        return "High" if re.search(r"\bcap\b", text, re.I) and re.search(r"budget|running at|exceed", text, re.I) else "Medium"
-
-    def repair(l):
-        if re.search(r"schedule of condition|corrosion|no mechanism|not recover|defect", l, re.I):
-            return "High"
-        if re.search(r"internal repairing|internal only", l, re.I):
-            return "Medium"
-        return "Low" if re.search(r"full repairing|\bFRI\b", l, re.I) else "Medium"
-
-    def user(l):
-        return "High" if re.search(r"solely|strictly|expressly prohibited|absolute discretion", l, re.I) else "Medium"
-
-    return [
-        ("Term & Break Options", r"break option|option to determine|\bbreak\b", brk,
-         "A break shortens the income-secure term. WAULT should be run to the break, and void/re-letting exposure pushes the equivalent yield out.",
-         "Has break notice been served, or are renewal/re-gear talks under way? What are the break conditions and any penalty?"),
-        ("Incentives & Side Letters", r"rent[- ]free|capital contribution|side letter|reverse premium|incentive", lambda l: "High",
-         "Headline rent overstates net effective rent. The valuation should reflect unexpired incentives and any side-letter terms.",
-         "Obtain every side letter / agreement for lease. Have the rent-free and contribution expired or been paid? Is headline or net effective rent the right capitalisation basis?"),
-        ("Rent Review Mechanism", r"rent review", review,
-         "Review assumptions and disregards drive reversionary ERV. Unusual assumptions or no review limit income growth.",
-         "Are the review assumptions and disregards standard? Does passing rent sit above or below current ERV for comparable units?"),
-        ("Service Charge & Caps", r"service charge", sc,
-         "A cap below actual running costs creates landlord leakage that reduces net operating income and net yield.",
-         "Obtain the latest service charge accounts and budget. How large is the shortfall against the cap, and is it recoverable?"),
-        ("Repairing Obligations", r"repairing|repair|schedule of condition|\bFRI\b", repair,
-         "Limited repair liability or non-recoverable structural costs may justify a capex deduction and reduce dilapidations recovery.",
-         "Obtain the Schedule of Condition and a building surveyor's cost estimate for outstanding structural / roof works."),
-        ("Alienation & User Clause", r"alienation|assign|sublet|subletting", lambda l: "Medium",
-         "Restrictions on assignment and subletting limit tenant flexibility and the investment's liquidity on re-letting.",
-         "Check covenant strength of tenant and any guarantor / AGA. Are restrictions typical for the local market?"),
-        ("Alienation & User Clause", r"user clause|use permitted|restricted (strictly )?to|permitted use", user,
-         "A narrow user clause shrinks the pool of future tenants, which widens the yield and lengthens void assumptions.",
-         "Is the permitted use consistent with planning consent? How marketable is the unit for alternative uses?"),
-    ]
-
-
-# Favourable (investor-positive) terms: (category, pattern, why it helps, optional exclusion pattern on the same line)
-STRENGTH_RULES = [
-    ("Repairing Obligations", r"full repairing|\bFRI\b",
-     "Full repairing & insuring basis: repair and insurance costs pass to the tenant, supporting a clean net income (check any Schedule of Condition carve-outs).", None),
-    ("Rent Review Mechanism", r"upward[- ]only",
-     "Upward-only review protects passing rent: income cannot fall at review.", None),
-    ("Rent Review Mechanism", r"disregard",
-     "Standard disregards (e.g. tenant's improvements) keep the review hypothesis market-facing and defensible.", None),
-    ("Alienation & User Clause", r"authorised guarantee agreement|\bAGA\b",
-     "AGA on assignment keeps the outgoing tenant liable, preserving covenant strength.", None),
-    ("Alienation & User Clause", r"subletting of part prohibited|no subletting",
-     "Prohibition on subletting part avoids fragmented occupation and multi-let management.", None),
-    ("Service Charge & Caps", r"fair proportion",
-     "Service charge recoverable from the tenant on a fair-proportion basis.", None),
-    ("Term & Break Options", r"Term:\s*(1[0-9]|[2-9]\d)\s*years",
-     "Long term certain (10+ years) supports WAULT and investment liquidity, subject to any break.", None),
-    ("Incentives & Side Letters", r"personal side letter|\bpersonal\b",
-     "Concession is personal to the original tenant, so it should fall away on assignment (confirm wording).", None),
-    ("Term & Break Options", r"payment of principal rent|vacant possession",
-     "Break is conditional (rent paid up / vacant possession), which gives the landlord some protection.", None),
-]
-
-
-def lease_strengths_offline(text: str):
-    lines = [l.strip() for l in text.splitlines() if l.strip()]
-    out, seen = [], set()
-    has_break = re.search(r"break option|option to determine", text, re.I)
-    for cat, pat, why, excl in STRENGTH_RULES:
-        if has_break and why.startswith("Long term certain"):
-            continue  # a break undermines term certainty; flagged as a risk instead
-        for line in lines:
-            if re.search(pat, line, re.I) and not (excl and re.search(excl, line, re.I)):
-                if why not in seen:
-                    out.append(LeaseStrength(category=cat, source_quote=line[:300], why_favourable=why))
-                    seen.add(why)
-                break
-    return out
-
-
-def analyze_lease_offline(text: str, sector: str) -> LeaseTriageReport:
-    lines = [l.strip() for l in text.splitlines() if l.strip()]
-    items = []
-    for cat, pat, lvl, impact, q in _lease_rules(text):
-        best, hits = None, 0
-        for line in lines:
-            h = len(re.findall(pat, line, re.I))
-            if h > hits:
-                best, hits = line, h
-        if best:
-            items.append(ClauseRisk(category=cat, risk_level=lvl(best), source_quote=best[:300],
-                                    valuation_impact=impact, surveyor_verification_question=q))
-    items.sort(key=lambda i: LEVEL_ORDER[i.risk_level])
-    counts = {k: sum(1 for i in items if i.risk_level == k) for k in LEVEL_ORDER}
-    highs = [i.category for i in items if i.risk_level == "High"]
-    summary = (f"Rule-based scan flagged {counts['High']} high, {counts['Medium']} medium and {counts['Low']} low risk items. "
-               + (f"Priority areas: {', '.join(highs)}." if highs else "No high-risk items detected by keyword rules.")
-               ) if items else "No recognisable lease clauses were detected. Check the pasted text includes clause wording."
-    return LeaseTriageReport(sector_detected=f"{sector} (Northern Ireland)", headline_summary=summary,
-                             wault_and_income_note=_wault_note(text), net_effective_rent_note=_ner_note(text),
-                             strengths=lease_strengths_offline(text), risk_items=items, overall_valuation_caution=CAUTION)
-
-
-LEASE_SYSTEM = """
-You are a Commercial Property Valuation & Lease Advisory Assistant operating in Northern Ireland (UK).
-Analyze the provided commercial lease extract or Heads of Terms strictly from a valuation perspective.
-RULES:
-1. NEVER invent clauses, dates, or figures not present in the text.
-2. Always quote the exact supporting phrase from the input text in 'source_quote'. If a topic is not covered, omit it or use 'Not stated in extract'.
-3. Focus on valuation drivers: WAULT (to break vs expiry), net effective rent vs headline rent, service charge leakage/caps, repairing liabilities (FRI vs Schedule of Condition), rent-review assumptions/disregards.
-4. Use Northern Ireland context (Business Tenancies (Northern Ireland) Order 1996), not the English Landlord & Tenant Act 1954.
-5. Give practical, specific verification questions for a chartered surveyor.
-6. Redacted placeholders such as [ENTITY_1] are intentional; do not comment on them.
-7. Use today's date (provided) to compute unexpired term.
-8. overall_valuation_caution must say this is draft triage requiring RICS Registered Valuer sign-off.
-9. strengths: list the investor-favourable terms actually evidenced in the text (e.g. FRI repairing basis, upward-only
-   review, AGA on assignment, long unexpired term, recoverable service charge, personal concessions), each with an exact
-   verbatim source_quote and a one-sentence why_favourable. Never invent strengths; return an empty list if none.
-"""
-
-
-def _norm(s: str) -> str:
-    s = s.replace("’", "'").replace("‘", "'").replace("“", '"').replace("”", '"')
-    return re.sub(r"\s+", " ", s).strip().lower()
-
-
-def quote_verified(quote: str, source: str):
-    if quote.strip().lower().startswith("not stated"):
-        return None
-    segs = [s.strip(" \"'") for s in re.split(r"\.{3}|…", quote) if s.strip(" \"'")]
-    src = _norm(source)
-    return bool(segs) and all(_norm(s) in src for s in segs)
-
-
-def lease_markdown(report: LeaseTriageReport, source_text: str, sector: str, engine: str) -> str:
-    lines = [
-        "## Part A — Lease & Rent-Review Risk Triage", f"**Sector:** {sector} | **Engine:** {engine}", "",
-        "### Executive Summary", report.headline_summary, "",
-        f"- **WAULT & Term Security:** {report.wault_and_income_note}",
-        f"- **Net Effective Rent & Incentives:** {report.net_effective_rent_note}", "", "### Strengths (favourable terms)",
-    ]
-    for s in report.strengths:
-        lines.append(f"- **{s.category}:** {s.why_favourable} — *\"{s.source_quote}\"*")
-    if not report.strengths:
-        lines.append("- None identified in the extract.")
-    lines += ["", "### Clause-by-Clause Risk Log"]
-    for it in report.risk_items:
-        v = quote_verified(it.source_quote, source_text)
-        tag = "" if v is None else (" ✅ verified in text" if v else " ⚠️ not found verbatim — check")
-        lines += [f"#### [{it.risk_level.upper()}] {it.category}", f"- **Lease text:** *\"{it.source_quote}\"*{tag}",
-                  f"- **Valuation impact:** {it.valuation_impact}", f"- **Verification action:** {it.surveyor_verification_question}", ""]
-    return "\n".join(lines)
-
-
-# =========================================================
-# TAB 2 — COMPARABLE EVIDENCE & APPRAISAL PREP
+# COMPARABLE EVIDENCE & APPRAISAL PREP
 # =========================================================
 ASSET_CLASSES = ["Retail", "Office", "Residential & Development Land", "Specialist & Industrial"]
 Basis = Literal["Completed letting", "Agreed terms / under offer", "Asking / quoting", "Market commentary"]
@@ -957,28 +623,6 @@ def scout_table_html(rows) -> str:
     return h + "</tbody></table></div>"
 
 
-def strength_html(category, quote, source, reasons):
-    """One card per lease clause, listing every favourable point it evidences."""
-    v = quote_verified(quote, source)
-    vb = "" if v is None else ('<span class="vb ok">✓ Verified in text</span>' if v else '<span class="vb no">⚠ Not found verbatim — check</span>')
-    pts = "".join(f"<li>{esc(r)}</li>" for r in reasons)
-    return (f'<div class="clause strength"><div class="hd"><span class="cat">{esc(category)}</span><span class="pill good">✓ Strength</span></div>'
-            f'<ul class="why">{pts}</ul><details><summary>Lease wording</summary><blockquote>“{esc(quote)}”</blockquote>{vb}</details></div>')
-
-
-def clause_html(kind, category, quote, source, body_label, body, check=None):
-    """kind: high / medium / low / strength."""
-    pill = {"high": ("risk-high", "High risk"), "medium": ("risk-medium", "Medium risk"),
-            "low": ("risk-low", "Low risk"), "strength": ("good", "✓ Strength")}[kind]
-    v = quote_verified(quote, source)
-    vb = "" if v is None else ('<span class="vb ok">✓ Verified in text</span>' if v else '<span class="vb no">⚠ Not found verbatim — check</span>')
-    h = (f'<div class="clause {kind}"><div class="hd"><span class="cat">{esc(category)}</span><span class="pill {pill[0]}">{pill[1]}</span></div>'
-         f'<blockquote>“{esc(quote)}”</blockquote>{vb}<div class="lbl">{esc(body_label)}</div><p>{esc(body)}</p>')
-    if check:
-        h += f'<details><summary>Surveyor verification check</summary><p>{esc(check)}</p></details>'
-    return h + "</div>"
-
-
 def evidence_range(rows):
     for cats in (("A",), ("B",)):
         v = [r["ner_psf"] for r in rows if r["cat"] in cats and r["ner_psf"]]
@@ -989,7 +633,7 @@ def evidence_range(rows):
 
 def comp_markdown(ext: CompExtraction, rows, cls: str, engine: str) -> str:
     lines = [
-        "## Part B — Comparable Evidence & Appraisal Prep", f"**Asset class:** {cls} | **Engine:** {engine}", "",
+        "## Comparable Evidence & Appraisal Prep", f"**Asset class:** {cls} | **Engine:** {engine}", "",
         f"**Subject:** {ext.subject.description} ({ext.subject.area_sqft:,.0f} sq ft)", "",
         "| Ref | Location / type | Size | Headline £/sq ft | Net eff. £/sq ft | RICS cat. | Adj. | Reasoning |",
         "|---|---|---|---|---|---|---|---|",
@@ -1194,17 +838,10 @@ def _env_key() -> str:
 
 MODE_AI, MODE_OFF = "Gemini AI analysis", "Offline rule-based mode (no API key)"
 _k = _env_key()
-for key, val in {"sample_choice": PLACEHOLDER, "lease_text": "", "sector": SECTORS[0], "api_key_input": _k,
+for key, val in {"api_key_input": _k,
                  "mode": MODE_AI if _k else MODE_OFF, "c_sample": list(SAMPLE_COMPS)[0], "c_text": "", "c_class": ASSET_CLASSES[0],
                  "s_class": SCOUT_CLASSES[0], "s_loc": "Belfast BT1", "s_size": "1,500 - 3,000 sq ft", "s_deal": DEAL_TYPES[0]}.items():
     st.session_state.setdefault(key, val)
-
-
-def load_lease_sample():
-    text, sector = SAMPLE_LEASES[st.session_state["sample_choice"]]
-    st.session_state["lease_text"], st.session_state["sector"] = text, sector
-    for k in ("last_report", "last_sig", "last_engine", "last_source", "last_sector"):
-        st.session_state.pop(k, None)
 
 
 def load_comp_sample():
@@ -1222,8 +859,8 @@ def purge():
 # SIDEBAR
 # =========================================================
 with st.sidebar:
-    html('<div class="sb-brand"><div class="sb-logo">🏢</div><div><div class="sb-name">Valuation Prep</div>'
-         '<div class="sb-sub">Valuer &amp; appraisals workspace</div></div></div>')
+    html('<div class="sb-brand"><div class="sb-logo">🏢</div><div><div class="sb-name">Comparable Evidence</div>'
+         '<div class="sb-sub">RICS Red Book evidence workspace</div></div></div>')
     html('<div class="sb-h">Data governance</div>')
     enable_redaction = st.toggle("Auto-redact client & property names", value=True,
                                  help="Masks company names, postcodes and street addresses locally before any text is sent to the AI model.")
@@ -1244,133 +881,17 @@ use_ai = st.session_state["mode"] == MODE_AI and bool(st.session_state["api_key_
 # HERO
 # =========================================================
 _eng = ("Gemini AI", P["low"]) if use_ai else ("Offline rules", P["med"])
-html(f'''<div class="hero"><h1>Valuation Prep Workspace</h1>
-<p>Break lengthy leases down into strengths and graded risks, then gather Category B comparable evidence for the
-RICS Red Book — early-stage triage to support a Registered Valuer.</p>
+html(f'''<div class="hero"><h1>Comparable Evidence Workspace</h1>
+<p>Gather, grade and analyse Northern Ireland letting evidence: import the agency deal log, scout public quoting rents,
+tag every comparable RICS Category A/B/C, quantify adjustments and adopt a rent — ready for a Registered Valuer to review.</p>
 <div class="chips"><span class="glass"><span class="dot" style="background:{_eng[1]}"></span>Engine: {_eng[0]}</span>
 <span class="glass"><span class="dot" style="background:{P['low'] if enable_redaction else P['high']}"></span>Redaction {"on" if enable_redaction else "off"}</span>
 <span class="glass">📍 Northern Ireland context</span><span class="glass">📘 RICS Red Book aligned</span></div></div>''')
 
-tab1, tab2 = st.tabs(["📄  Lease Analysis", "📊  Comparables · Category B"])
+tab2 = st.container()
 
 # =========================================================
-# TAB 1 — LEASE ANALYSIS
-# =========================================================
-with tab1:
-    c_in, c_out = st.columns([1, 1.55], gap="large")
-    with c_in:
-        with st.container(border=True):
-            section("Lease / Heads of Terms", "Load a Northern Ireland test case or paste your own clauses", "1")
-            st.selectbox("Load a pre-built Northern Ireland test case:", list(SAMPLE_LEASES), key="sample_choice", on_change=load_lease_sample)
-            st.selectbox("Property sector:", SECTORS, key="sector")
-            st.text_area("Paste anonymised lease clauses or Heads of Terms (editable):", key="lease_text", height=320,
-                         placeholder="Paste a commercial lease extract, rent review clause, break option or Heads of Terms here...")
-            raw, sector = st.session_state["lease_text"], st.session_state["sector"]
-            if enable_redaction and raw.strip():
-                processed, rlog = redact_sensitive_entities(raw)
-                with st.expander("🔍 Preview redacted text sent to AI"):
-                    st.success("Applied local masks: " + ", ".join(rlog)) if rlog else st.write("No sensitive entities detected.")
-                    st.code(processed, language="text")
-            else:
-                processed = raw
-            run_lease = st.button("⚡ Analyse lease", type="primary", width="stretch")
-    sig1 = hash((processed, sector))
-
-    with c_out:
-        section("Strengths & risk breakdown", "What works in the investor's favour, and what needs pricing or verifying", "2")
-        if run_lease:
-            if not processed.strip():
-                st.warning("Select a sample lease or paste lease text first.")
-            else:
-                engine = "Offline rule-based scan"
-                with st.spinner("Extracting covenants and valuation sensitivities..."):
-                    try:
-                        if use_ai:
-                            prompt = f"Today's date: {datetime.now():%d %B %Y}\nProperty Sector: {sector}\n\nLease / Heads of Terms Extract:\n{processed}"
-                            rep, model = call_gemini(LeaseTriageReport, LEASE_SYSTEM, prompt, st.session_state["api_key_input"])
-                            engine = f"Gemini ({model})"
-                        else:
-                            rep = analyze_lease_offline(processed, sector)
-                    except Exception as e:
-                        st.error(f"Gemini call failed: {e}. Showing the offline scan of YOUR text instead.")
-                        rep, engine = analyze_lease_offline(processed, sector), "Offline rule-based scan (AI call failed)"
-                st.session_state.update(last_report=rep, last_sig=sig1, last_engine=engine, last_source=processed, last_sector=sector)
-
-        if "last_report" in st.session_state:
-            rep = st.session_state["last_report"]
-            src = st.session_state.get("last_source", processed)
-            if st.session_state.get("last_sig") != sig1:
-                note("The input has changed since this report was generated — click **Analyse lease** to refresh.", "info")
-            html(f'<span class="chip solid">⚙️ {esc(st.session_state.get("last_engine"))}</span><span class="chip">🏷️ {esc(rep.sector_detected)}</span>')
-
-            highs = [i for i in rep.risk_items if i.risk_level == "High"]
-            meds = [i for i in rep.risk_items if i.risk_level == "Medium"]
-            lows = [i for i in rep.risk_items if i.risk_level == "Low"]
-            groups = {}  # strengths grouped by the lease clause that evidences them
-            for s in rep.strengths:
-                groups.setdefault(s.source_quote, (s.category, []))[1].append(s.why_favourable)
-            n_good = len(groups) + len(lows)
-
-            # ---- KPI row: balance donut + term + incentives
-            k_d, k_ab = st.columns([1, 1.25])
-            k_a, k_b = k_ab, k_ab
-            with k_d:
-                with st.container(border=True):
-                    html('<div class="mini">Clause balance</div>')
-                    plot(donut([n_good, len(meds), len(highs)], ["Strengths", "Medium risk", "High risk"],
-                               [P["low"], P["med"], P["high"]], n_good + len(meds) + len(highs), "Clauses", height=150))
-                    html(legend([("Strengths", n_good, P["low"]), ("Medium risk", len(meds), P["med"]), ("High risk", len(highs), P["high"])]))
-            w = wault_figures(src)
-            if w and w.get("start"):
-                if w["to_break"] is not None and w["to_break"] > 0:
-                    k_a.markdown(card("Income secure", f"{w['to_break']:.1f} yrs", f"to break · {w['unexpired']:.1f} yrs to expiry", "⏳", True), unsafe_allow_html=True)
-                else:
-                    k_a.markdown(card("Unexpired term", f"{w['unexpired']:.1f} yrs", f"to expiry {w['expiry']:%b %Y}", "⏳", True), unsafe_allow_html=True)
-            else:
-                k_a.markdown(card("Unexpired term", "n/a", "Term not readable — verify", "⏳", True), unsafe_allow_html=True)
-            nf = ner_figures(src)
-            if nf["status"] == "ok":
-                k_b.markdown(card("Incentive leakage", f"−{nf['pct']:.0f}%", f"NER {gbp(nf['ner'])} vs {gbp(nf['rent'])} pa", "💷", True), unsafe_allow_html=True)
-            else:
-                k_b.markdown(card("Incentive leakage", "Nil" if nf["status"] == "none" else "Check",
-                                  "No rent-free / contribution found" if nf["status"] == "none" else "Calculate manually", "💷", True), unsafe_allow_html=True)
-
-            html(f'<div class="panel"><div class="ph">Executive summary</div><p>{esc(rep.headline_summary)}</p></div>')
-            p1, p2 = st.columns(2)
-            p1.markdown(f'<div class="panel"><div class="ph">⏳ WAULT & income security</div><p>{esc(rep.wault_and_income_note)}</p></div>', unsafe_allow_html=True)
-            p2.markdown(f'<div class="panel"><div class="ph">💷 Net effective rent & incentives</div><p>{esc(rep.net_effective_rent_note)}</p></div>', unsafe_allow_html=True)
-
-            # ---- strengths vs risks board
-            b_good, b_bad = st.columns(2, gap="medium")
-            with b_good:
-                html(f'<div class="colh good"><span>✓ Strengths</span><span class="ct">{n_good}</span></div>')
-                for q, (cat_, reasons) in groups.items():
-                    html(strength_html(cat_, q, src, reasons))
-                for it in lows:
-                    html(clause_html("low", it.category, it.source_quote, src, "Valuation impact", it.valuation_impact, it.surveyor_verification_question))
-                if not n_good:
-                    html('<div class="empty" style="padding:1.2rem">No favourable terms evidenced in the extract.</div>')
-            with b_bad:
-                html(f'<div class="colh bad"><span>⚠ Risks to price or verify</span><span class="ct">{len(highs) + len(meds)}</span></div>')
-                for it in highs + meds:
-                    html(clause_html(it.risk_level.lower(), it.category, it.source_quote, src, "Valuation impact",
-                                     it.valuation_impact, it.surveyor_verification_question))
-                if not (highs or meds):
-                    html('<div class="empty" style="padding:1.2rem">No medium or high risks flagged.</div>')
-
-            note(rep.overall_valuation_caution, "warn")
-            lease_note = ("# VALUATION & LEASE ADVISORY — PRELIMINARY RISK TRIAGE NOTE\n"
-                          f"**Generated:** {datetime.now():%d %B %Y, %H:%M}\n\n> Automated preliminary triage only.\n\n"
-                          + lease_markdown(rep, src, st.session_state.get("last_sector", sector), st.session_state.get("last_engine", "n/a"))
-                          + "\n\n---\n" + RICS_REMINDER)
-            st.download_button("📥 Download lease file note (.md)", lease_note, "Lease_Triage_Note.md", "text/markdown", width="stretch")
-        else:
-            html('<div class="empty"><div class="big">📄</div><b>Ready when you are.</b><br>Pick a sample on the left (or paste your own lease text), '
-                 'then click <b>Analyse lease</b> to see strengths vs graded risks, WAULT to break vs expiry, net effective rent '
-                 'and a surveyor verification checklist.</div>')
-
-# =========================================================
-# TAB 2 — COMPARABLES
+# MAIN — COMPARABLE EVIDENCE
 # =========================================================
 with tab2:
     with st.container(border=True):
@@ -1561,18 +1082,13 @@ with tab2:
             + "".join(f"<li>{esc(q)}</li>" for q in (ext.verification_questions or CLASS_CHECKS[rcls])) + "</ul></div>", unsafe_allow_html=True)
         note(RICS_REMINDER, "warn")
 
-        parts = ["# VALUATION PREP NOTE — LEASE TRIAGE & COMPARABLE EVIDENCE", f"**Generated:** {datetime.now():%d %B %Y, %H:%M}", ""]
-        if "last_report" in st.session_state:
-            parts += [lease_markdown(st.session_state["last_report"], st.session_state.get("last_source", ""),
-                                     st.session_state.get("last_sector", ""), st.session_state.get("last_engine", "n/a")), ""]
-        else:
-            parts += ["*(No lease triage run in this session — Part A omitted.)*", ""]
+        parts = ["# COMPARABLE EVIDENCE — APPRAISAL PREP NOTE", f"**Generated:** {datetime.now():%d %B %Y, %H:%M}", ""]
         parts += [comp_markdown(ext, rows, rcls, res["engine"]), ""]
         _sc = st.session_state.get("scout")
         if _sc and _sc.get("live") and _sc.get("links"):
             parts += ["### Public Listing Sources (Category B — quoting evidence)"] + [f"- [{t}]({u})" for t, u in _sc["links"][:10]] + [""]
         parts += ["---", RICS_REMINDER]
-        st.download_button("📥 Download combined valuation prep note (.md)", "\n".join(parts), "Valuation_Prep_Note.md",
+        st.download_button("📥 Download combined valuation prep note (.md)", "\n".join(parts), "Comparable_Evidence_Note.md",
                            "text/markdown", width="stretch")
 
     # ---- calculators ----------------------------------------------------------
